@@ -68,30 +68,47 @@ body{background:#f4f4f4;font-family:Arial;padding-bottom:85px}
 
 <script>
 const ICON={Soccer:"⚽",Basketball:"🏀","Ice Hockey":"🏒"};
+const LEAGUES_BY_SPORT={
+  Soccer:[["Premier League","4328"],["La Liga","4335"],["Serie A","4332"],["Bundesliga","4331"],["Ligue 1","4334"]],
+  Basketball:[["NBA","4387"]],
+  "Ice Hockey":[["NHL","4380"]]
+};
 const STARS={"Arsenal":"Bukayo Saka","Manchester City":"Erling Haaland","Liverpool":"Mohamed Salah","Chelsea":"Cole Palmer","Real Madrid":"Kylian Mbappé","Barcelona":"Robert Lewandowski","Inter":"Lautaro Martínez","Bayern":"Harry Kane","Paris SG":"Ousmane Dembélé","Marseille":"Mason Greenwood","Lakers":"LeBron James","Warriors":"Stephen Curry","Celtics":"Jayson Tatum","Spurs":"Victor Wembanyama","Oilers":"Connor McDavid","Maple Leafs":"Auston Matthews","Penguins":"Sidney Crosby","Capitals":"Alex Ovechkin"};
 function star(t){t=t.toLowerCase();for(let k in STARS)if(t.includes(k.toLowerCase()))return STARS[k];return null}
 
-let dataByDay={"-1":[],"0":[],"1":[]},currentDay=0,currentSport='all',showFav=false,ticketText='';
+let dataByDay={"-1":[],"0":[],"1":[]},errorsByDay={"-1":[],"0":[],"1":[]},currentDay=0,currentSport='all',showFav=false,ticketText='';
 let favs=JSON.parse(localStorage.getItem('t27favs')||'[]');
 let teamCache=JSON.parse(localStorage.getItem('t27teams')||'{}');
 
-function dateStr(o){let d=new Date();d.setDate(d.getDate()+o);return d.toISOString().slice(0,10)}
+function dateStr(o){let d=new Date();d.setDate(d.getDate()+o);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
 function dateFR(o){let d=new Date();d.setDate(d.getDate()+o);return d.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'})}
-document.getElementById('todayLabel').innerText='📅 '+dateFR(0);
+document.getElementById('todayLabel').innerText='📅 '+new Date().toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const NL=String.fromCharCode(10);
 
 async function fetchJSON(url){
-  for(let u of [url,'https://corsproxy.io/?url='+encodeURIComponent(url)]){
-    try{let r=await fetch(u);if(r.ok){let j=await r.json();if(j)return j}}catch(e){}
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),10000);
+  try{
+    const response=await fetch(url,{signal:controller.signal});
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const json=await response.json();
+    if(!json||typeof json!=='object')throw new Error('réponse invalide');
+    return json;
+  }catch(error){
+    if(error.name==='AbortError')throw new Error('délai dépassé après 10 secondes');
+    throw new Error(error.message||'connexion impossible');
+  }finally{
+    clearTimeout(timeout);
   }
-  return null;
 }
 
 /* IA 1 : forme réelle sur 5 derniers matchs */
 async function teamStats(teamId){
   if(!teamId)return null;
   if(teamCache[teamId]&&Date.now()-teamCache[teamId].t<6*3600*1000)return teamCache[teamId].s;
-  let j=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventslast.php?id='+teamId);
+  let j;
+  try{j=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventslast.php?id='+teamId)}catch(e){return null}
   if(!j||!j.results)return null;
   let played=0,scored=0,conceded=0,wins=0,draws=0,losses=0,form=[];
   j.results.slice(0,5).forEach(e=>{
@@ -163,20 +180,51 @@ function analyseFast(m){return m._ia||analyseIA(m,null,null)}
 
 async function loadDay(offset){
   let d=dateStr(offset),out=[],seen=new Set();
-  for(let sport of ["Soccer","Basketball","Ice Hockey"]){
-    let j=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d='+d+'&s='+encodeURIComponent(sport));
-    if(j&&j.events)j.events.forEach(e=>{
-      if(!seen.has(e.idEvent)){seen.add(e.idEvent);out.push({...e,_sport:sport,_league:e.strLeague||sport)}
+  let errors=[];
+  const addEvents=(events,sport,league)=>events.forEach(e=>{
+    if(e&&e.idEvent&&!seen.has(e.idEvent)){
+      seen.add(e.idEvent);
+      out.push({...e,_sport:sport,_league:league||e.strLeague||sport});
+    }
+  });
+  const dayResults=await Promise.all(["Soccer","Basketball","Ice Hockey"].map(async sport=>{
+    try{
+      const json=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d='+d+'&s='+encodeURIComponent(sport));
+      return{sport,events:Array.isArray(json.events)?json.events:[],error:null};
+    }catch(error){
+      return{sport,events:[],error:error.message};
+    }
+  }));
+  await Promise.all(dayResults.map(async result=>{
+    if(result.error){
+      errors.push(result.sport+': '+result.error);
+      return;
+    }
+    if(result.events.length){
+      addEvents(result.events,result.sport);
+      return;
+    }
+    const leagues=LEAGUES_BY_SPORT[result.sport]||[];
+    const fallbackResults=await Promise.all(leagues.map(async([league,id])=>{
+      try{
+        const json=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id='+id);
+        return{league,events:Array.isArray(json.events)?json.events:[],error:null};
+      }catch(error){
+        return{league,events:[],error:error.message};
+      }
+    }));
+    fallbackResults.forEach(fallback=>{
+      if(fallback.error)errors.push(fallback.league+': '+fallback.error);
+      addEvents(fallback.events,result.sport,fallback.league);
     });
-    await sleep(500);
-  }
+  }));
   const big=["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions","NBA","NHL","Europa"];
   out.sort((a,b)=>{
     let ba=big.some(x=>(a._league||'').includes(x))?0:1;
     let bb=big.some(x=>(b._league||'').includes(x))?0:1;
     return ba-bb||(a.strTime||'').localeCompare(b.strTime||'');
   });
-  return out;
+  return{matches:out,errors};
 }
 
 async function enrichToday(){
@@ -190,17 +238,21 @@ async function enrichToday(){
 }
 
 async function loadAll(force=false){
-  document.getElementById('status').innerText='🧠 IA : chargement des matchs...';
-  dataByDay["0"]=await loadDay(0);render();
+  document.getElementById('status').innerText='🧠 Chargement des matchs du '+dateFR(0)+'...';
+  const today=await loadDay(0);
+  dataByDay["0"]=today.matches;errorsByDay["0"]=today.errors;render();
   document.getElementById('status').innerText='🧠 IA : calcul des formes...';
   await enrichToday();render();buildTicket();
-  dataByDay["-1"]=await loadDay(-1);
-  dataByDay["1"]=await loadDay(1);
+  const [yesterday,tomorrow]=await Promise.all([loadDay(-1),loadDay(1)]);
+  dataByDay["-1"]=yesterday.matches;errorsByDay["-1"]=yesterday.errors;
+  dataByDay["1"]=tomorrow.matches;errorsByDay["1"]=tomorrow.errors;
   finish();
 }
 function finish(){
   let n=dataByDay[String(currentDay)].length;
-  document.getElementById('status').innerText=n?'✅ IA à jour • '+dateFR(currentDay)+' • '+n+' matchs':'Aucun match / API saturée. Actualiser ↻ dans 2 minutes.';
+  const errors=errorsByDay[String(currentDay)]||[];
+  const message=errors.length?'⚠️ TheSportsDB ne répond pas correctement ('+errors[0]+'). Vérifiez votre connexion puis actualisez.':'';
+  document.getElementById('status').innerText=message||(n?'✅ IA à jour • '+dateFR(currentDay)+' • '+n+' matchs':'Aucun match trouvé pour le '+dateFR(currentDay)+'.');
   render();buildTicket();
 }
 function setDay(d,btn){currentDay=d;showFav=false;document.querySelectorAll('.day').forEach(b=>b.classList.remove('active'));btn.classList.add('active');finish()}
@@ -240,14 +292,14 @@ function buildTicket(){
   let rest=sorted.filter(m=>!picks.includes(m));
   while(picks.length<4&&rest.length)picks.push(rest.shift());
   let total=1,confSum=0;
-  ticketText='🎟️ TICKET TALBOSS ÉNIGME ULTRA 27 (IA)\n'+dateFR(0)+'\n\n';
+  ticketText='🎟️ TICKET TALBOSS ÉNIGME ULTRA 27 (IA)'+NL+dateFR(0)+NL+NL;
   let html=picks.map(m=>{
     let a=analyseFast(m);total*=a.cote;confSum+=a.conf;
-    ticketText+=ICON[m._sport]+' '+m.strHomeTeam+' vs '+m.strAwayTeam+'\n➡️ '+a.pron+' @'+a.cote.toFixed(2)+' ('+a.proba+'%) | Score '+a.score+'\n';
+    ticketText+=ICON[m._sport]+' '+m.strHomeTeam+' vs '+m.strAwayTeam+NL+'➡️ '+a.pron+' @'+a.cote.toFixed(2)+' ('+a.proba+'%) | Score '+a.score+NL;
     return `<div class="border-b border-zinc-700 py-2"><div class="flex justify-between gap-2"><span>${ICON[m._sport]} ${m.strHomeTeam} vs ${m.strAwayTeam}</span><b>@${a.cote.toFixed(2)}</b></div><div class="text-yellow-400 text-xs">🧠 ${a.pron} ${a.proba}% • Score ${a.score} • Confiance ${a.conf}%</div></div>`;
   }).join('');
   let conf=Math.round(confSum/picks.length);
-  ticketText+='\nCote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%';
+  ticketText+=NL+'Cote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%';
   document.getElementById('ticket').innerHTML=html+'<p class="font-black mt-3 text-yellow-400">Cote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%</p>';
 }
 function copyTicket(){
