@@ -20,13 +20,12 @@ body{background:#f4f4f4;font-family:Arial;padding-bottom:85px}
 <p class="text-[11px] text-yellow-400">Les Racines travaillent, les branches brillent.</p></div>
 <button onclick="loadAll(true)" class="ml-auto bg-yellow-500 text-black px-3 py-2 rounded-full font-bold text-xs">Actualiser ↻</button>
 </div>
-<p class="text-center text-sm mt-3 text-zinc-300">🧠 IA de calcul • 10 000 simulations par match</p>
+<p class="text-center text-sm mt-3 text-zinc-300">🧠 ESPN • Poisson exact • Classements et bilans</p>
 <p id="todayLabel" class="text-center text-xs text-yellow-400 font-bold mt-1"></p>
 <input id="search" oninput="render()" placeholder="🔍 Rechercher une équipe, une ligue..." class="w-full mt-3 p-3 rounded-xl text-black outline-none">
 </div>
 
 <div class="flex gap-2 p-3 pb-0">
-<button onclick="setDay(-1,this)" class="day flex-1 py-2 rounded-full bg-white font-bold text-xs">⬅ HIER</button>
 <button onclick="setDay(0,this)" class="day active flex-1 py-2 rounded-full bg-white font-bold text-xs">🔴 AUJOURD'HUI</button>
 <button onclick="setDay(1,this)" class="day flex-1 py-2 rounded-full bg-white font-bold text-xs">DEMAIN ➡</button>
 </div>
@@ -39,7 +38,7 @@ body{background:#f4f4f4;font-family:Arial;padding-bottom:85px}
 
 <div id="ticketBox" class="mx-3 card !bg-black !text-white">
 <h2 class="font-black">🎟️ TICKET ÉNIGME ULTRA 27</h2>
-<p class="text-xs text-zinc-400">Sélectionnés par l'IA après simulation</p>
+<p class="text-xs text-zinc-400">Sélectionnés parmi les matchs à venir aujourd'hui</p>
 <div id="ticket" class="mt-2 text-sm">🧠 L'IA analyse les matchs...</div>
 <button onclick="copyTicket()" class="w-full mt-3 bg-yellow-500 text-black py-3 rounded-xl font-bold">Copier le ticket</button>
 </div>
@@ -63,300 +62,348 @@ body{background:#f4f4f4;font-family:Arial;padding-bottom:85px}
 <span onclick="showHome()">🏠 Accueil</span>
 <span onclick="document.getElementById('ticketBox').scrollIntoView({behavior:'smooth'})">🎟️ Ticket</span>
 <span onclick="showFavs()">⭐ Favoris</span>
-<span onclick="alert('IA TALBOSS : forme 5 matchs + attaque/défense + Poisson + 10000 simulations. Aucun score garanti à 100%.')">🧠 IA</span>
+<span onclick="alert('IA TALBOSS : scores exacts Poisson pour le football, probabilités depuis les bilans NBA/NHL. Aucun résultat garanti.')">🧠 IA</span>
 </div>
 
 <script>
 const ICON={Soccer:"⚽",Basketball:"🏀","Ice Hockey":"🏒"};
-const LEAGUES_BY_SPORT={
-  Soccer:[["Premier League","4328"],["La Liga","4335"],["Serie A","4332"],["Bundesliga","4331"],["Ligue 1","4334"]],
-  Basketball:[["NBA","4387"]],
-  "Ice Hockey":[["NHL","4380"]]
-};
-const STARS={"Arsenal":"Bukayo Saka","Manchester City":"Erling Haaland","Liverpool":"Mohamed Salah","Chelsea":"Cole Palmer","Real Madrid":"Kylian Mbappé","Barcelona":"Robert Lewandowski","Inter":"Lautaro Martínez","Bayern":"Harry Kane","Paris SG":"Ousmane Dembélé","Marseille":"Mason Greenwood","Lakers":"LeBron James","Warriors":"Stephen Curry","Celtics":"Jayson Tatum","Spurs":"Victor Wembanyama","Oilers":"Connor McDavid","Maple Leafs":"Auston Matthews","Penguins":"Sidney Crosby","Capitals":"Alex Ovechkin"};
-function star(t){t=t.toLowerCase();for(let k in STARS)if(t.includes(k.toLowerCase()))return STARS[k];return null}
-
-let dataByDay={"-1":[],"0":[],"1":[]},errorsByDay={"-1":[],"0":[],"1":[]},currentDay=0,currentSport='all',showFav=false,ticketText='';
-let favs=JSON.parse(localStorage.getItem('t27favs')||'[]');
-let teamCache=JSON.parse(localStorage.getItem('t27teams')||'{}');
-
-function dateStr(o){let d=new Date();d.setDate(d.getDate()+o);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
-function dateFR(o){let d=new Date();d.setDate(d.getDate()+o);return d.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'})}
-document.getElementById('todayLabel').innerText='📅 '+new Date().toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const LEAGUES=[
+  {sport:"Soccer",path:"soccer/eng.1",name:"Premier League"},
+  {sport:"Soccer",path:"soccer/esp.1",name:"La Liga"},
+  {sport:"Soccer",path:"soccer/ita.1",name:"Serie A"},
+  {sport:"Soccer",path:"soccer/ger.1",name:"Bundesliga"},
+  {sport:"Soccer",path:"soccer/fra.1",name:"Ligue 1"},
+  {sport:"Soccer",path:"soccer/ned.1",name:"Eredivisie"},
+  {sport:"Soccer",path:"soccer/por.1",name:"Primeira Liga"},
+  {sport:"Soccer",path:"soccer/tur.1",name:"Süper Lig"},
+  {sport:"Soccer",path:"soccer/uefa.champions",name:"UEFA Champions League"},
+  {sport:"Soccer",path:"soccer/uefa.europa",name:"UEFA Europa League"},
+  {sport:"Basketball",path:"basketball/nba",name:"NBA"},
+  {sport:"Ice Hockey",path:"hockey/nhl",name:"NHL"}
+];
+const ESPN="https://site.api.espn.com/apis";
+let dataByDay={"0":[],"1":[]},errorsByDay={"0":[],"1":[]},standingsByLeague={};
+let currentDay=0,currentSport="all",showFav=false,ticketText="";
+let favs=[];
+try{favs=JSON.parse(localStorage.getItem("t27favs")||"[]");if(!Array.isArray(favs))favs=[]}catch{favs=[]}
 const NL=String.fromCharCode(10);
 
+function dateFor(offset){
+  const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()+offset);
+  return {date:d,compact:[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("")};
+}
+function dateLabel(offset){
+  return dateFor(offset).date.toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long"});
+}
+document.getElementById("todayLabel").innerText="📅 "+new Date().toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long",year:"numeric"});
+const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+
 async function fetchJSON(url){
-  const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),10000);
-  try{
-    const response=await fetch(url,{signal:controller.signal});
-    if(!response.ok)throw new Error('HTTP '+response.status);
-    const json=await response.json();
-    if(!json||typeof json!=='object')throw new Error('réponse invalide');
-    return json;
-  }catch(error){
-    if(error.name==='AbortError')throw new Error('délai dépassé après 10 secondes');
-    throw new Error(error.message||'connexion impossible');
-  }finally{
-    clearTimeout(timeout);
-  }
+  const response=await fetch(url);
+  if(!response.ok)throw new Error("HTTP "+response.status);
+  const json=await response.json();
+  if(!json||typeof json!=="object")throw new Error("réponse invalide");
+  return json;
 }
-
-/* IA 1 : forme réelle sur 5 derniers matchs */
-async function teamStats(teamId){
-  if(!teamId)return null;
-  if(teamCache[teamId]&&Date.now()-teamCache[teamId].t<6*3600*1000)return teamCache[teamId].s;
-  let j;
-  try{j=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventslast.php?id='+teamId)}catch(e){return null}
-  if(!j||!j.results)return null;
-  let played=0,scored=0,conceded=0,wins=0,draws=0,losses=0,form=[];
-  j.results.slice(0,5).forEach(e=>{
-    if(e.intHomeScore==null)return;
-    let home=String(e.idHomeTeam)===String(teamId);
-    let gf=home?+e.intHomeScore:+e.intAwayScore;
-    let ga=home?+e.intAwayScore:+e.intHomeScore;
-    played++;scored+=gf;conceded+=ga;
-    if(gf>ga){wins++;form.push('V')}else if(gf===ga){draws++;form.push('N')}else{losses++;form.push('D')}
+async function mapLimit(items,limit,callback){
+  const output=new Array(items.length);let next=0;
+  await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{
+    while(next<items.length){const index=next++;output[index]=await callback(items[index],index)}
+  }));
+  return output;
+}
+function statValue(entry,names){
+  const stats=entry?.stats||[];
+  for(const name of names){
+    const found=Array.isArray(stats)?stats.find(s=>s.name===name||s.abbreviation===name):stats[name];
+    const value=Number(typeof found==="object"?found.value:found);
+    if(Number.isFinite(value))return value;
+  }
+  return null;
+}
+function recordFromStats(entry){
+  const stats=entry?.stats||[];
+  let get=(names)=>statValue(entry,names);
+  let wins=get(["wins","won"]),draws=get(["ties","draws"]),losses=get(["losses","lost"]),played=get(["gamesPlayed","eventsPlayed","appearances"]);
+  const records=entry?.team?.record?.items||entry?.records||[];
+  if((wins==null||losses==null)&&Array.isArray(records)){
+    const summary=records.find(record=>record.type==="total"||record.type==="overall")?.summary||records[0]?.summary;
+    const values=String(summary||"").match(/\d+/g)?.map(Number)||[];
+    if(values.length>=2){wins??=values[0];losses??=values[1];if(values.length>=3)draws??=values[2]}
+  }
+  if(played==null&&wins!=null&&losses!=null)played=wins+(draws||0)+losses;
+  return{wins:wins||0,draws:draws||0,losses:losses||0,played:played||0};
+}
+function collectEntries(node,out=[],seen=new Set()){
+  if(!node||typeof node!=="object")return out;
+  const entries=[...(Array.isArray(node.entries)?node.entries:[]),...(Array.isArray(node.standings?.entries)?node.standings.entries:[])];
+  for(const entry of entries){
+    const id=String(entry.team?.id||entry.id||"");
+    if(id&&!seen.has(id)){seen.add(id);out.push(entry)}
+  }
+  if(Array.isArray(node.children))node.children.forEach(child=>collectEntries(child,out,seen));
+  return out;
+}
+function normalizeName(name){return String(name||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"")}
+function parseStandings(json){
+  const entries=collectEntries(json?.children?.length?json:{children:[json]});
+  const teams=new Map(),nameMap=new Map();let goals=0,teamGames=0;
+  for(const entry of entries){
+    const id=String(entry.team?.id||entry.id||"");
+    const scored=statValue(entry,["pointsFor","goalsFor","runsFor"]);
+    const conceded=statValue(entry,["pointsAgainst","goalsAgainst","runsAgainst"]);
+    const record=recordFromStats(entry);
+    const played=record.played||statValue(entry,["gamesPlayed","eventsPlayed"])||0;
+    const team={id,name:entry.team?.displayName||entry.team?.name||"",scored,conceded,played,...record};
+    if(id)teams.set(id,team);
+    if(team.name)nameMap.set(normalizeName(team.name),team);
+    if(scored!=null&&played>0){goals+=scored;teamGames+=played}
+  }
+  return{teams,nameMap,average:teamGames?goals/teamGames:1.35};
+}
+function recordFromCompetitor(competitor){
+  const records=competitor?.records||[];
+  const summary=records.find(record=>record.type==="total"||record.type==="overall")?.summary||records[0]?.summary||"";
+  const values=String(summary).match(/\d+/g)?.map(Number)||[];
+  if(values.length<2)return null;
+  const wins=values[0],losses=values[1],draws=values[2]||0;
+  return{wins,losses,draws,played:wins+losses+draws};
+}
+function normalizeEvent(event,league){
+  const competition=event.competitions?.[0];
+  const competitors=competition?.competitors||[];
+  const home=competitors.find(team=>team.homeAway==="home");
+  const away=competitors.find(team=>team.homeAway==="away");
+  const kickoff=Date.parse(event.date||competition?.date||"");
+  const state=event.status?.type?.state||competition?.status?.type?.state||"";
+  if(!home||!away||!Number.isFinite(kickoff)||kickoff<=Date.now()||state==="in"||state==="post")return null;
+  const team=competitor=>({
+    id:String(competitor.team?.id||""),
+    name:competitor.team?.displayName||competitor.team?.name||"Équipe",
+    logo:competitor.team?.logo||"",
+    record:recordFromCompetitor(competitor)
   });
-  if(!played)return null;
-  let s={played,attack:scored/played,defense:conceded/played,wins,draws,losses,form:form.join(' '),points:wins*3+draws};
-  teamCache[teamId]={t:Date.now(),s};
-  localStorage.setItem('t27teams',JSON.stringify(teamCache));
-  return s;
+  return{
+    idEvent:String(event.id),name:event.name||"",kickoff,
+    _sport:league.sport,_league:league.name,_leaguePath:league.path,
+    home:team(home),away:team(away),_ia:null
+  };
 }
-
-const AVG={Soccer:{att:1.35,home:1.18},"Ice Hockey":{att:3.05,home:1.08},Basketball:{att:111,home:1.03}};
-function randPoisson(l){let L=Math.exp(-l),k=0,p=1;do{k++;p*=Math.random()}while(p>L);return k-1}
-function randNormal(mu,sd){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return mu+sd*Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
-
-/* IA 2 : comparaison + 10 000 simulations */
-function analyseIA(m,hs,as){
-  const avg=AVG[m._sport]||AVG.Soccer;
-  let real=!!(hs&&as);
-  hs=hs||{attack:avg.att,defense:avg.att,form:'- - -',points:7};
-  as=as||{attack:avg.att,defense:avg.att,form:'- - -',points:7};
-  let formH=1+(hs.points-7.5)/100,formA=1+(as.points-7.5)/100;
-  let xH=(hs.attack/avg.att)*(as.defense/avg.att)*avg.att*avg.home*formH;
-  let xA=(as.attack/avg.att)*(hs.defense/avg.att)*avg.att*formA;
-  if(m._sport==='Soccer'){xH=Math.min(3.8,Math.max(.25,xH));xA=Math.min(3.5,Math.max(.2,xA))}
-  if(m._sport==='Ice Hockey'){xH=Math.min(6,Math.max(1.2,xH));xA=Math.min(6,Math.max(1.1,xA))}
-  if(m._sport==='Basketball'){xH=Math.min(135,Math.max(92,xH));xA=Math.min(135,Math.max(92,xA))}
-
-  let N=10000,wH=0,wD=0,wA=0,over=0,btts=0,scores={};
-  let line=m._sport==='Soccer'?2.5:m._sport==='Ice Hockey'?5.5:Math.round(xH+xA)-.5;
-  for(let i=0;i<N;i++){
-    let h,a;
-    if(m._sport==='Basketball'){h=Math.round(randNormal(xH,11));a=Math.round(randNormal(xA,11));if(h===a)h++}
-    else{h=randPoisson(xH);a=randPoisson(xA)}
-    if(h>a)wH++;else if(h===a)wD++;else wA++;
-    if(h+a>line)over++;
-    if(h>0&&a>0)btts++;
-    let key=h+'-'+a;scores[key]=(scores[key]||0)+1;
-  }
-  let tops=Object.entries(scores).sort((x,y)=>y[1]-x[1]).slice(0,3).map(([s,c])=>({s,p:Math.round(c/N*100)}));
-  let pH=Math.round(wH/N*100),pD=Math.round(wD/N*100),pA=Math.round(wA/N*100);
-  let homeWin=pH>=pA,proba=Math.max(pH,pA);
-  let conf=Math.min(90,Math.max(52,proba+22+(real?5:0)));
-  let cote=Math.min(3.4,Math.max(1.22,parseFloat((100/Math.max(proba,18)*.93).toFixed(2))));
-  let scorerTeam=homeWin?m.strHomeTeam:m.strAwayTeam;
-  let scorerName=star(scorerTeam);
-  let unit=m._sport==='Basketball'?0:2;
-  let reasons=[];
-  if(hs.attack!==as.attack)reasons.push('Attaque : '+hs.attack.toFixed(unit)+' vs '+as.attack.toFixed(unit)+' par match');
-  if(hs.defense!==as.defense)reasons.push('Défense encaissée : '+hs.defense.toFixed(unit)+' vs '+as.defense.toFixed(unit)+' par match');
-  reasons.push('Forme 5 matchs : '+hs.points+' pts vs '+as.points+' pts');
-  reasons.push('Avantage domicile : +'+Math.round((avg.home-1)*100)+'%');
-
-  return{real,hs,as,xH,xA,pH,pD,pA,tops,score:tops[0].s,scoreProba:tops[0].p,
-    pron:'Victoire '+(homeWin?m.strHomeTeam:m.strAwayTeam),proba,conf,cote,
-    over:'Over '+line+' : '+Math.round(over/N*100)+'%',
-    btts:m._sport==='Soccer'?'Les 2 équipes marquent : '+Math.round(btts/N*100)+'%':'',
-    scorer:scorerName?scorerName+' ('+scorerTeam+')':'Buteur principal de '+scorerTeam,
-    scorerLabel:m._sport==='Basketball'?'Meilleur marqueur probable':'Buteur probable',
-    reasons};
+async function loadScoreboard(league,offset){
+  const date=dateFor(offset).compact;
+  const json=await fetchJSON(`${ESPN}/site/v2/sports/${league.path}/scoreboard?dates=${date}`);
+  return(json.events||[]).map(event=>normalizeEvent(event,league)).filter(Boolean);
 }
-function analyseFast(m){return m._ia||analyseIA(m,null,null)}
-
 async function loadDay(offset){
-  let d=dateStr(offset),out=[],seen=new Set();
-  let errors=[];
-  const addEvents=(events,sport,league)=>events.forEach(e=>{
-    if(e&&e.idEvent&&!seen.has(e.idEvent)){
-      seen.add(e.idEvent);
-      out.push({...e,_sport:sport,_league:league||e.strLeague||sport});
-    }
+  const results=await mapLimit(LEAGUES,6,async league=>{
+    try{return{league,matches:await loadScoreboard(league,offset),error:null}}
+    catch(error){return{league,matches:[],error:`${league.name}: ${error.message}`}}
   });
-  const dayResults=await Promise.all(["Soccer","Basketball","Ice Hockey"].map(async sport=>{
-    try{
-      const json=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d='+d+'&s='+encodeURIComponent(sport));
-      return{sport,events:Array.isArray(json.events)?json.events:[],error:null};
-    }catch(error){
-      return{sport,events:[],error:error.message};
-    }
-  }));
-  await Promise.all(dayResults.map(async result=>{
-    if(result.error){
-      errors.push(result.sport+': '+result.error);
-      return;
-    }
-    if(result.events.length){
-      addEvents(result.events,result.sport);
-      return;
-    }
-    const leagues=LEAGUES_BY_SPORT[result.sport]||[];
-    const fallbackResults=await Promise.all(leagues.map(async([league,id])=>{
-      try{
-        const json=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id='+id);
-        return{league,events:Array.isArray(json.events)?json.events:[],error:null};
-      }catch(error){
-        return{league,events:[],error:error.message};
-      }
-    }));
-    fallbackResults.forEach(fallback=>{
-      if(fallback.error)errors.push(fallback.league+': '+fallback.error);
-      addEvents(fallback.events,result.sport,fallback.league);
-    });
-  }));
-  const big=["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions","NBA","NHL","Europa"];
-  out.sort((a,b)=>{
-    let ba=big.some(x=>(a._league||'').includes(x))?0:1;
-    let bb=big.some(x=>(b._league||'').includes(x))?0:1;
-    return ba-bb||(a.strTime||'').localeCompare(b.strTime||'');
-  });
-  return{matches:out,errors};
+  const matches=results.flatMap(result=>result.matches).sort((a,b)=>a.kickoff-b.kickoff);
+  return{matches,errors:results.filter(result=>result.error).map(result=>result.error)};
 }
-
-async function enrichToday(){
-  let list=dataByDay["0"].filter(m=>m.intHomeScore==null).slice(0,24);
-  for(let m of list){
-    let hs=await teamStats(m.idHomeTeam);
-    let as=await teamStats(m.idAwayTeam);
-    m._ia=analyseIA(m,hs,as);
-    await sleep(250);
+async function loadLeagueStandings(league){
+  try{
+    const json=await fetchJSON(`${ESPN}/v2/sports/${league.path}/standings`);
+    return{path:league.path,table:parseStandings(json),error:null};
+  }catch(error){return{path:league.path,table:null,error:`${league.name}: ${error.message}`}}
+}
+function findTeam(table,team){
+  return table?.teams.get(String(team.id))||table?.nameMap.get(normalizeName(team.name))||null;
+}
+function teamAttackDefense(team,table){
+  const found=findTeam(table,team);
+  const avg=table?.average||1.35;
+  if(found&&found.played>0&&found.scored!=null&&found.conceded!=null){
+    return{attack:found.scored/found.played,defense:found.conceded/found.played,record:found};
   }
+  const record=found||team.record;
+  if(record&&record.played>0){
+    const pointsRate=(record.wins+record.draws*0.5)/record.played;
+    return{attack:avg*(0.5+pointsRate),defense:avg*(1.5-pointsRate),record};
+  }
+  return{attack:avg,defense:avg,record:null};
 }
+function clamp(value,min,max){return Math.min(max,Math.max(min,value))}
+function percentages(values){
+  const total=values.reduce((sum,value)=>sum+value,0)||1;
+  const exact=values.map(value=>value/total*100);
+  const rounded=exact.map(Math.floor);
+  let remainder=100-rounded.reduce((sum,value)=>sum+value,0);
+  exact.map((value,index)=>({index,fraction:value-rounded[index]})).sort((a,b)=>b.fraction-a.fraction).slice(0,remainder).forEach(item=>rounded[item.index]++);
+  return rounded;
+}
+function poisson(lambda){
+  const values=[Math.exp(-lambda)];
+  for(let goals=1;goals<=5;goals++)values.push(values[goals-1]*lambda/goals);
+  return values;
+}
+function soccerAnalysis(match){
+  const table=standingsByLeague[match._leaguePath];
+  const average=table?.average||1.35;
+  const home=teamAttackDefense(match.home,table),away=teamAttackDefense(match.away,table);
+  const lambdaHome=clamp((home.attack/average)*(away.defense/average)*average*1.15,0.3,3.5);
+  const lambdaAway=clamp((away.attack/average)*(home.defense/average)*average,0.3,3.5);
+  const homeGoals=poisson(lambdaHome),awayGoals=poisson(lambdaAway);
+  const matrix=[];
+  let total=0,homeWins=0,draws=0,awayWins=0;
+  for(let h=0;h<=5;h++)for(let a=0;a<=5;a++){
+    const probability=homeGoals[h]*awayGoals[a];
+    matrix.push({score:`${h}-${a}`,probability,h,a});total+=probability;
+    if(h>a)homeWins+=probability;else if(h===a)draws+=probability;else awayWins+=probability;
+  }
+  const tops=matrix.sort((a,b)=>b.probability-a.probability).slice(0,4).map(result=>({score:result.score,p:Math.round(result.probability/total*100)}));
+  const [pH,pD,pA]=percentages([homeWins,draws,awayWins]);
+  return{pH,pD,pA,tops,lambdaHome,lambdaAway,home,away,average,real:!!table};
+}
+function winRate(team,table){
+  const found=findTeam(table,team);
+  const record=found||team.record;
+  if(!record||!record.played)return 0.5;
+  return(record.wins+record.draws*0.5)/record.played;
+}
+function teamAnalysis(match){
+  if(match._sport==="Soccer")return soccerAnalysis(match);
+  const table=standingsByLeague[match._leaguePath];
+  const homeRate=winRate(match.home,table),awayRate=winRate(match.away,table);
+  const pH=Math.round(clamp(0.5+(homeRate-awayRate)*0.5+0.04,0.05,0.95)*100);
+  return{pH,pD:0,pA:100-pH,tops:[],homeRate,awayRate,real:!!table};
+}
+function analysis(match){return match._ia||(match._ia=teamAnalysis(match))}
+function matchDate(match){
+  return new Date(match.kickoff).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+}
+function prediction(match){
+  const a=analysis(match);
+  return a.pH>=a.pA?`Victoire ${match.home.name}`:`Victoire ${match.away.name}`;
+}
+function allMatches(){return[...dataByDay["0"],...dataByDay["1"]]}
 
-async function loadAll(force=false){
-  document.getElementById('status').innerText='🧠 Chargement des matchs du '+dateFR(0)+'...';
-  const today=await loadDay(0);
-  dataByDay["0"]=today.matches;errorsByDay["0"]=today.errors;render();
-  document.getElementById('status').innerText='🧠 IA : calcul des formes...';
-  await enrichToday();render();buildTicket();
-  const [yesterday,tomorrow]=await Promise.all([loadDay(-1),loadDay(1)]);
-  dataByDay["-1"]=yesterday.matches;errorsByDay["-1"]=yesterday.errors;
-  dataByDay["1"]=tomorrow.matches;errorsByDay["1"]=tomorrow.errors;
+async function loadAll(){
+  const status=document.getElementById("status");
+  status.innerText="🧠 Chargement des rencontres ESPN...";
+  const [today,tomorrow,leagueTables]=await Promise.all([
+    loadDay(0),loadDay(1),mapLimit(LEAGUES.filter(league=>league.sport==="Soccer"||league.sport==="Basketball"||league.sport==="Ice Hockey"),6,loadLeagueStandings)
+  ]);
+  dataByDay["0"]=today.matches;dataByDay["1"]=tomorrow.matches;
+  errorsByDay["0"]=today.errors;errorsByDay["1"]=tomorrow.errors;
+  standingsByLeague={};
+  leagueTables.forEach(result=>{if(result.table)standingsByLeague[result.path]=result.table});
+  errorsByDay["0"].push(...leagueTables.filter(result=>result.error).map(result=>result.error));
+  dataByDay["0"].forEach(match=>{match._ia=teamAnalysis(match)});
+  dataByDay["1"].forEach(match=>{match._ia=teamAnalysis(match)});
   finish();
 }
 function finish(){
-  let n=dataByDay[String(currentDay)].length;
+  const matches=dataByDay[String(currentDay)]||[];
   const errors=errorsByDay[String(currentDay)]||[];
-  const message=errors.length?'⚠️ TheSportsDB ne répond pas correctement ('+errors[0]+'). Vérifiez votre connexion puis actualisez.':'';
-  document.getElementById('status').innerText=message||(n?'✅ IA à jour • '+dateFR(currentDay)+' • '+n+' matchs':'Aucun match trouvé pour le '+dateFR(currentDay)+'.');
+  const missingStandings=errors.some(error=>error.includes("standings"));
+  const message=matches.length
+    ?`✅ ESPN • ${dateLabel(currentDay)} • ${matches.length} matchs à venir${missingStandings?" • classements indisponibles pour certaines ligues":""}`
+    :errors.length?`⚠️ ESPN indisponible : ${errors[0]}`:`Aucun match à venir le ${dateLabel(currentDay)}.`;
+  document.getElementById("status").innerText=message;
+  document.getElementById("titleList").innerText=currentDay===0?"Événements du jour":"Événements de demain";
   render();buildTicket();
 }
-function setDay(d,btn){currentDay=d;showFav=false;document.querySelectorAll('.day').forEach(b=>b.classList.remove('active'));btn.classList.add('active');finish()}
-function setSport(s,btn){currentSport=s;showFav=false;document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));btn.classList.add('active');render()}
-function showHome(){showFav=false;render();window.scrollTo({top:0,behavior:'smooth'})}
-function showFavs(){showFav=true;render()}
-function allMatches(){return[...dataByDay["-1"],...dataByDay["0"],...dataByDay["1"]]}
-
-function render(){
-  let q=document.getElementById('search').value.toLowerCase();
-  let f=showFav?allMatches().filter(m=>favs.includes(m.idEvent))
-    :dataByDay[String(currentDay)].filter(m=>currentSport==='all'||m._sport===currentSport);
-  if(q)f=f.filter(m=>(m.strHomeTeam+' '+m.strAwayTeam+' '+m._league).toLowerCase().includes(q));
-  document.getElementById('count').innerText=f.length+' matchs';
-  document.getElementById('list').innerHTML=f.map(m=>{
-    let a=analyseFast(m),done=m.intHomeScore!=null&&m.intAwayScore!=null;
-    return `<div onclick="openDetailById('${m.idEvent}')" class="card">
-    <div class="flex justify-between text-[11px] text-zinc-500"><span>${ICON[m._sport]} ${m._league}</span><span>${m.dateEvent||''} ${m.strTime||''}</span></div>
-    <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 mt-3">
-    <div class="text-center"><img src="${m.strHomeTeamBadge||''}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${m.strHomeTeam}</div><div class="text-[10px] text-zinc-400">${a.hs.form}</div></div>
-    <div class="font-black text-xl">${done?m.intHomeScore+' - '+m.intAwayScore:'VS'}</div>
-    <div class="text-center"><img src="${m.strAwayTeamBadge||''}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${m.strAwayTeam}</div><div class="text-[10px] text-zinc-400">${a.as.form}</div></div></div>
-    ${done?'<div class="text-center mt-2"><span class="badge">✅ TERMINÉ</span></div>'
-    :`<div class="text-center mt-3"><span class="badge">🧠 ${a.pH}% - ${a.pD}% - ${a.pA}%</span> <span class="badge">🎯 ${a.score}</span>
-      <div class="text-[12px] text-zinc-600 pt-2">${a.pron} • <b>${a.scorer}</b></div></div>`}
-    <div class="text-center mt-3"><span class="bg-black text-yellow-400 px-4 py-2 rounded-full text-[11px] font-bold">Comparaison IA détaillée →</span></div></div>`;
-  }).join('')||'<p class="card">Aucun match ici.</p>';
+function setDay(day,button){
+  currentDay=day;showFav=false;
+  document.querySelectorAll(".day").forEach(item=>item.classList.remove("active"));
+  button.classList.add("active");finish();
 }
-
+function setSport(sport,button){
+  currentSport=sport;showFav=false;
+  document.querySelectorAll(".tab").forEach(item=>item.classList.remove("active"));
+  button.classList.add("active");render();
+}
+function showHome(){showFav=false;render();window.scrollTo({top:0,behavior:"smooth"})}
+function showFavs(){showFav=true;render()}
+function render(){
+  const query=document.getElementById("search").value.trim().toLowerCase();
+  let matches=showFav?allMatches().filter(match=>favs.includes(match.idEvent)):dataByDay[String(currentDay)]||[];
+  if(currentSport!=="all")matches=matches.filter(match=>match._sport===currentSport);
+  if(query)matches=matches.filter(match=>(match.home.name+" "+match.away.name+" "+match._league).toLowerCase().includes(query));
+  matches.sort((a,b)=>a.kickoff-b.kickoff);
+  document.getElementById("count").innerText=matches.length+" matchs";
+  document.getElementById("list").innerHTML=matches.map(match=>{
+    const a=analysis(match),home=escapeHtml(match.home.name),away=escapeHtml(match.away.name);
+    const exactScores=match._sport==="Soccer"
+      ?`<span class="badge">🎯 ${a.tops.map(item=>`${item.score} (${item.p}%)`).join(" • ")}</span>`:"";
+    return `<div onclick="openDetailById('${escapeHtml(match.idEvent)}')" class="card">
+      <div class="flex justify-between text-[11px] text-zinc-500"><span>${ICON[match._sport]} ${escapeHtml(match._league)}</span><span>${matchDate(match)}</span></div>
+      <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 mt-3">
+        <div class="text-center"><img src="${escapeHtml(match.home.logo)}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${home}</div><div class="text-[10px] text-zinc-400">${escapeHtml(match.home.record?`${match.home.record.wins}V-${match.home.record.losses}D`:"")}</div></div>
+        <div class="font-black text-xl">VS</div>
+        <div class="text-center"><img src="${escapeHtml(match.away.logo)}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${away}</div><div class="text-[10px] text-zinc-400">${escapeHtml(match.away.record?`${match.away.record.wins}V-${match.away.record.losses}D`:"")}</div></div>
+      </div>
+      <div class="text-center mt-3"><span class="badge">🧠 ${a.pH}% - ${a.pD}% - ${a.pA}%</span> ${exactScores}</div>
+      <div class="text-center text-[12px] text-zinc-600 pt-2">${escapeHtml(prediction(match))}</div>
+      <div class="text-center mt-3"><span class="bg-black text-yellow-400 px-4 py-2 rounded-full text-[11px] font-bold">Comparaison IA détaillée →</span></div>
+    </div>`;
+  }).join("")||'<p class="card">Aucun match ici.</p>';
+}
 function buildTicket(){
-  let today=dataByDay["0"].filter(m=>m.intHomeScore==null);
-  if(!today.length){document.getElementById('ticket').innerHTML='Pas de match à venir aujourd\'hui.';return}
-  let sorted=[...today].sort((a,b)=>analyseFast(b).conf-analyseFast(a).conf),picks=[];
-  ['Soccer','Soccer','Basketball','Ice Hockey'].forEach(s=>{
-    let m=sorted.find(x=>x._sport===s&&!picks.includes(x));if(m)picks.push(m);
-  });
-  let rest=sorted.filter(m=>!picks.includes(m));
-  while(picks.length<4&&rest.length)picks.push(rest.shift());
-  let total=1,confSum=0;
-  ticketText='🎟️ TICKET TALBOSS ÉNIGME ULTRA 27 (IA)'+NL+dateFR(0)+NL+NL;
-  let html=picks.map(m=>{
-    let a=analyseFast(m);total*=a.cote;confSum+=a.conf;
-    ticketText+=ICON[m._sport]+' '+m.strHomeTeam+' vs '+m.strAwayTeam+NL+'➡️ '+a.pron+' @'+a.cote.toFixed(2)+' ('+a.proba+'%) | Score '+a.score+NL;
-    return `<div class="border-b border-zinc-700 py-2"><div class="flex justify-between gap-2"><span>${ICON[m._sport]} ${m.strHomeTeam} vs ${m.strAwayTeam}</span><b>@${a.cote.toFixed(2)}</b></div><div class="text-yellow-400 text-xs">🧠 ${a.pron} ${a.proba}% • Score ${a.score} • Confiance ${a.conf}%</div></div>`;
-  }).join('');
-  let conf=Math.round(confSum/picks.length);
-  ticketText+=NL+'Cote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%';
-  document.getElementById('ticket').innerHTML=html+'<p class="font-black mt-3 text-yellow-400">Cote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%</p>';
+  const upcoming=dataByDay["0"].filter(match=>match.kickoff>Date.now());
+  if(!upcoming.length){ticketText="";document.getElementById("ticket").innerHTML="Pas de match à venir aujourd'hui.";return}
+  const sorted=[...upcoming].sort((a,b)=>Math.max(b._ia.pH,b._ia.pA)-Math.max(a._ia.pH,a._ia.pA));
+  const picks=[];
+  for(const sport of ["Soccer","Soccer","Basketball","Ice Hockey"]){
+    const match=sorted.find(item=>item._sport===sport&&!picks.includes(item));
+    if(match)picks.push(match);
+  }
+  for(const match of sorted){if(picks.length>=4)break;if(!picks.includes(match))picks.push(match)}
+  let html="";
+  ticketText="🎟️ TICKET TALBOSS ÉNIGME ULTRA 27"+NL+dateLabel(0)+NL+NL;
+  for(const match of picks){
+    const a=analysis(match),pron=prediction(match);
+    ticketText+=`${ICON[match._sport]} ${match.home.name} vs ${match.away.name} • ${match._league}${NL}➡️ ${pron} (${a.pH}-${a.pD}-${a.pA}%)${match._sport==="Soccer"?` • Scores: ${a.tops.map(item=>`${item.score} ${item.p}%`).join(", ")}`:""}${NL}`;
+    html+=`<div class="border-b border-zinc-700 py-2"><div class="flex justify-between gap-2"><span>${ICON[match._sport]} ${escapeHtml(match.home.name)} vs ${escapeHtml(match.away.name)}</span><b>${escapeHtml(match._league)}</b></div><div class="text-yellow-400 text-xs">🧠 ${escapeHtml(pron)} • ${a.pH}-${a.pD}-${a.pA}%${match._sport==="Soccer"?` • ${a.tops.slice(0,2).map(item=>`${item.score} (${item.p}%)`).join(" / ")}`:""}</div></div>`;
+  }
+  document.getElementById("ticket").innerHTML=html;
 }
 function copyTicket(){
-  if(!ticketText)return alert('Attends l\'IA');
-  navigator.clipboard.writeText(ticketText).then(()=>alert('Ticket copié ✅')).catch(()=>prompt('Copie :',ticketText));
+  if(!ticketText)return alert("Aucun match à venir dans le ticket.");
+  navigator.clipboard.writeText(ticketText).then(()=>alert("Ticket copié ✅")).catch(()=>prompt("Copie :",ticketText));
 }
-
-function compareBar(label,vH,vA,unit,lowerBetter=false){
-  let total=(vH+vA)||1;
-  let pct=lowerBetter?Math.round(vA/total*100):Math.round(vH/total*100);
-  return `<div class="mt-2"><div class="flex justify-between text-xs"><span><b>${vH.toFixed(unit)}</b></span><span class="text-zinc-400">${label}</span><span><b>${vA.toFixed(unit)}</b></span></div><div class="bar mt-1"><div style="width:${pct}%"></div></div></div>`;
+function compareBar(label,left,right){
+  const total=left+right||1,pct=Math.round(left/total*100);
+  return `<div class="mt-2"><div class="flex justify-between text-xs"><span><b>${left.toFixed(2)}</b></span><span class="text-zinc-400">${label}</span><span><b>${right.toFixed(2)}</b></span></div><div class="bar mt-1"><div style="width:${pct}%"></div></div></div>`;
 }
-
-async function openDetailById(id){
-  let m=allMatches().find(x=>String(x.idEvent)===String(id));if(!m)return;
-  document.getElementById('detail').innerHTML='<p class="text-center py-8 font-bold">🧠 IA : 5 derniers matchs + 10 000 simulations...</p>';
-  document.getElementById('modal').classList.remove('hidden');
-  if(!m._ia){
-    let hs=await teamStats(m.idHomeTeam);
-    let as=await teamStats(m.idAwayTeam);
-    m._ia=analyseIA(m,hs,as);
-  }
-  let a=m._ia,done=m.intHomeScore!=null,unit=m._sport==='Basketball'?0:2;
-  document.getElementById('detail').innerHTML=`<div class="text-center mt-3">
-  <p class="text-xs text-zinc-500">${ICON[m._sport]} ${m._league} • ${m.dateEvent||''} ${m.strTime||''}</p>
-  <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 my-4">
-  <div><img src="${m.strHomeTeamBadge||''}" class="w-16 h-16 mx-auto object-contain" onerror="this.remove()"><b class="text-sm">${m.strHomeTeam}</b><div class="text-xs text-zinc-500">${a.hs.form}</div></div>
-  <div class="font-black text-2xl">${done?m.intHomeScore+' - '+m.intAwayScore:'VS'}</div>
-  <div><img src="${m.strAwayTeamBadge||''}" class="w-16 h-16 mx-auto object-contain" onerror="this.remove()"><b class="text-sm">${m.strAwayTeam}</b><div class="text-xs text-zinc-500">${a.as.form}</div></div></div>
-  <div class="bg-black text-white rounded-xl p-4 text-left">
-  <h3 class="font-black text-yellow-400">🧠 COMPARAISON IA ${a.real?'(vraies stats 5 matchs)':'(stats limitées)'}</h3>
-  ${compareBar('⚔️ Attaque / match',a.hs.attack,a.as.attack,unit)}
-  ${compareBar('🛡️ Défense encaissée / match',a.hs.defense,a.as.defense,unit,true)}
-  ${compareBar('🔥 Forme (points / 15)',a.hs.points,a.as.points,0)}
-  ${compareBar(m._sport==='Basketball'?'🏀 Points attendus':'🎯 Buts attendus (xG)',a.xH,a.xA,unit)}
-  <div class="grid grid-cols-3 text-center mt-4 bg-zinc-800 rounded-lg py-2">
-  <div><div class="font-black text-yellow-400">${a.pH}%</div><div class="text-[10px]">DOMICILE</div></div>
-  <div><div class="font-black">${a.pD}%</div><div class="text-[10px]">NUL</div></div>
-  <div><div class="font-black text-yellow-400">${a.pA}%</div><div class="text-[10px]">EXTÉRIEUR</div></div></div>
-  <p class="mt-3">🎯 Score exact : <b class="text-yellow-400 text-lg">${a.score}</b> (${a.scoreProba}%)</p>
-  <p class="text-xs text-zinc-300">Top scores : ${a.tops.map(t=>t.s+' ('+t.p+'%)').join(' • ')}</p>
-  <p class="mt-2">Pronostic IA : <b>${a.pron} @${a.cote.toFixed(2)}</b></p>
-  <p>${a.over}</p>${a.btts?'<p>'+a.btts+'</p>':''}
-  <div class="bg-zinc-800 rounded-lg p-3 mt-3"><p class="font-bold text-yellow-400">⭐ ${a.scorerLabel}</p><p><b>${a.scorer}</b></p></div>
-  <div class="mt-3"><p class="font-bold text-yellow-400">💡 Pourquoi l'IA dit ça :</p>
-  <ul class="text-sm text-zinc-200 list-disc pl-5">${a.reasons.map(r=>'<li>'+r+'</li>').join('')}</ul></div>
-  <p class="mt-3">Confiance IA : <b>${a.conf}%</b></p>
-  <div class="bar mt-1"><div style="width:${a.conf}%"></div></div>
-  <p class="text-[11px] mt-3 text-zinc-400">⚠️ 10 000 simulations, pas une garantie.</p></div>
-  <button onclick="toggleFav('${m.idEvent}')" class="w-full mt-3 bg-black text-white py-3 rounded-xl font-bold">${favs.includes(m.idEvent)?'Retirer des Favoris ⭐':'Ajouter aux Favoris ⭐'}</button></div>`;
+function openDetailById(id){
+  const match=allMatches().find(item=>item.idEvent===String(id));if(!match)return;
+  const a=analysis(match),soccer=match._sport==="Soccer";
+  const detail=document.getElementById("detail");
+  const tops=soccer?`<div class="mt-4"><p class="font-bold text-yellow-400">🎯 Scores exacts les plus probables</p>${a.tops.map(item=>`<p class="mt-1"><b>${item.score}</b> • ${item.p}%</p>`).join("")}</div>`:"";
+  const metrics=soccer
+    ?`${compareBar("Buts marqués / match",a.home.attack,a.away.attack)}${compareBar("Buts encaissés / match",a.home.defense,a.away.defense)}<p class="text-xs mt-2 text-zinc-300">λ domicile ${a.lambdaHome.toFixed(2)} • λ extérieur ${a.lambdaAway.toFixed(2)} • Moyenne ligue ${a.average.toFixed(2)}</p>`
+    :`${compareBar("Taux de victoire",a.homeRate,a.awayRate)}<p class="text-xs mt-2 text-zinc-300">Probabilités basées sur les bilans de saison.</p>`;
+  detail.innerHTML=`<div class="text-center mt-3">
+    <p class="text-xs text-zinc-500">${ICON[match._sport]} ${escapeHtml(match._league)} • ${matchDate(match)}</p>
+    <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 my-4">
+      <div><img src="${escapeHtml(match.home.logo)}" class="w-16 h-16 mx-auto object-contain" onerror="this.remove()"><b class="text-sm">${escapeHtml(match.home.name)}</b></div>
+      <div class="font-black text-2xl">VS</div>
+      <div><img src="${escapeHtml(match.away.logo)}" class="w-16 h-16 mx-auto object-contain" onerror="this.remove()"><b class="text-sm">${escapeHtml(match.away.name)}</b></div>
+    </div>
+    <div class="bg-black text-white rounded-xl p-4 text-left">
+      <h3 class="font-black text-yellow-400">🧠 ${soccer?"MATRICE DE POISSON 0–5":"BILAN DES ÉQUIPES"}</h3>
+      ${metrics}
+      <div class="grid grid-cols-3 text-center mt-4 bg-zinc-800 rounded-lg py-2">
+        <div><div class="font-black text-yellow-400">${a.pH}%</div><div class="text-[10px]">DOMICILE</div></div>
+        <div><div class="font-black">${a.pD}%</div><div class="text-[10px]">NUL</div></div>
+        <div><div class="font-black text-yellow-400">${a.pA}%</div><div class="text-[10px]">EXTÉRIEUR</div></div>
+      </div>
+      ${tops}
+      <p class="mt-4">Pronostic : <b class="text-yellow-400">${escapeHtml(prediction(match))}</b></p>
+      <p class="text-[11px] mt-3 text-zinc-400">⚠️ Probabilités statistiques, aucun résultat garanti.</p>
+    </div>
+    <button onclick="toggleFav('${escapeHtml(match.idEvent)}')" class="w-full mt-3 bg-black text-white py-3 rounded-xl font-bold">${favs.includes(match.idEvent)?"Retirer des Favoris ⭐":"Ajouter aux Favoris ⭐"}</button>
+  </div>`;
+  document.getElementById("modal").classList.remove("hidden");
 }
 function toggleFav(id){
-  favs=favs.includes(id)?favs.filter(x=>x!==id):[...favs,id];
-  localStorage.setItem('t27favs',JSON.stringify(favs));
-  alert('Favoris mis à jour ⭐');closeModal();render();
+  favs=favs.includes(id)?favs.filter(item=>item!==id):[...favs,id];
+  localStorage.setItem("t27favs",JSON.stringify(favs));closeModal();render();
 }
-function closeModal(){document.getElementById('modal').classList.add('hidden')}
+function closeModal(){document.getElementById("modal").classList.add("hidden")}
 loadAll();
 </script>
 </body></html>
