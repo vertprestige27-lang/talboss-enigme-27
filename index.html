@@ -84,6 +84,7 @@ const LEAGUES=[
 const ESPN="https://site.api.espn.com/apis";
 let dataByDay={"0":[],"1":[]},errorsByDay={"0":[],"1":[]},standingsByLeague={};
 let currentDay=0,currentSport="all",showFav=false,ticketText="";
+const formCache=new Map(),headToHeadCache=new Map();
 let favs=[];
 try{favs=JSON.parse(localStorage.getItem("t27favs")||"[]");if(!Array.isArray(favs))favs=[]}catch{favs=[]}
 const NL=String.fromCharCode(10);
@@ -99,11 +100,17 @@ document.getElementById("todayLabel").innerText="📅 "+new Date().toLocaleDateS
 const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
 
 async function fetchJSON(url){
-  const response=await fetch(url);
-  if(!response.ok)throw new Error("HTTP "+response.status);
-  const json=await response.json();
-  if(!json||typeof json!=="object")throw new Error("réponse invalide");
-  return json;
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+  try{
+    const response=await fetch(url,{signal:controller.signal});
+    if(!response.ok)throw new Error("HTTP "+response.status);
+    const json=await response.json();
+    if(!json||typeof json!=="object")throw new Error("réponse invalide");
+    return json;
+  }catch(error){
+    if(error.name==="AbortError")throw new Error("délai dépassé");
+    throw error;
+  }finally{clearTimeout(timer)}
 }
 async function mapLimit(items,limit,callback){
   const output=new Array(items.length);let next=0;
@@ -194,6 +201,94 @@ async function loadScoreboard(league,offset){
   const json=await fetchJSON(`${ESPN}/site/v2/sports/${league.path}/scoreboard?dates=${date}`);
   return(json.events||[]).map(event=>normalizeEvent(event,league)).filter(Boolean);
 }
+function gameCompetitors(event){
+  return event.competitions?.[0]?.competitors||event.competitors||[];
+}
+function completedTeamGame(event,teamId){
+  const competitors=gameCompetitors(event);
+  const team=competitors.find(item=>String(item.team?.id||item.id||"")===String(teamId));
+  const opponent=competitors.find(item=>item!==team);
+  const date=Date.parse(event.date||event.competitions?.[0]?.date||"");
+  const state=event.status?.type?.state||event.competitions?.[0]?.status?.type?.state;
+  const teamScore=Number(team?.score),opponentScore=Number(opponent?.score);
+  if(!team||!opponent||!Number.isFinite(date)||date>Date.now()||state!=="post"||!Number.isFinite(teamScore)||!Number.isFinite(opponentScore))return null;
+  const home=competitors.find(item=>item.homeAway==="home");
+  const away=competitors.find(item=>item.homeAway==="away");
+  return{
+    date,teamScore,opponentScore,
+    opponentName:opponent.team?.displayName||opponent.team?.name||"Adversaire",
+    homeName:home?.team?.displayName||home?.team?.name||"Équipe domicile",
+    awayName:away?.team?.displayName||away?.team?.name||"Équipe extérieure",
+    homeScore:Number(home?.score),awayScore:Number(away?.score),
+    result:teamScore>opponentScore?"V":teamScore===opponentScore?"N":"D"
+  };
+}
+async function loadRecentForm(leaguePath,team){
+  const key=leaguePath+":"+team.id;
+  if(formCache.has(key))return formCache.get(key);
+  try{
+    const json=await fetchJSON(`${ESPN}/site/v2/sports/${leaguePath}/teams/${encodeURIComponent(team.id)}/schedule`);
+    const events=Array.isArray(json.events)?json.events:[];
+    const matches=events.map(event=>completedTeamGame(event,team.id)).filter(Boolean).sort((a,b)=>b.date-a.date).slice(0,5);
+    const wins=matches.filter(game=>game.result==="V").length;
+    const draws=matches.filter(game=>game.result==="N").length;
+    const losses=matches.filter(game=>game.result==="D").length;
+    const form=matches.length?{
+      matches,wins,draws,losses,played:matches.length,
+      attack:matches.reduce((sum,game)=>sum+game.teamScore,0)/matches.length,
+      defense:matches.reduce((sum,game)=>sum+game.opponentScore,0)/matches.length
+    }:null;
+    const result={form,error:form?null:"aucun match terminé récent"};
+    formCache.set(key,result);return result;
+  }catch(error){
+    const result={form:null,error:error.message};
+    formCache.set(key,result);return result;
+  }
+}
+function headToHeadEvents(value){
+  if(Array.isArray(value))return value.flatMap(headToHeadEvents);
+  if(!value||typeof value!=="object")return[];
+  if(Array.isArray(value.events))return value.events.flatMap(headToHeadEvents);
+  if(Array.isArray(value.games))return value.games.flatMap(headToHeadEvents);
+  if(Array.isArray(value.items))return value.items.flatMap(headToHeadEvents);
+  return value.competitions||value.competitors? [value]:[];
+}
+function parseHeadToHead(json,match){
+  const expected=new Set([String(match.home.id),String(match.away.id)]);
+  return headToHeadEvents(json.headToHeadGames).map(event=>{
+    const competitors=gameCompetitors(event);
+    const home=competitors.find(item=>item.homeAway==="home")||competitors.find(item=>String(item.team?.id||item.id||"")===String(match.home.id));
+    const away=competitors.find(item=>item.homeAway==="away")||competitors.find(item=>String(item.team?.id||item.id||"")===String(match.away.id));
+    const ids=new Set(competitors.map(item=>String(item.team?.id||item.id||"")));
+    const date=Date.parse(event.date||event.competitions?.[0]?.date||"");
+    const homeScore=Number(home?.score),awayScore=Number(away?.score);
+    const state=event.status?.type?.state||event.competitions?.[0]?.status?.type?.state;
+    if(expected.size!==2||![...expected].every(id=>ids.has(id))||!home||!away||!Number.isFinite(date)||date>Date.now()||state!=="post"||!Number.isFinite(homeScore)||!Number.isFinite(awayScore))return null;
+    return{
+      date,homeScore,awayScore,
+      homeId:String(home.team?.id||home.id||""),awayId:String(away.team?.id||away.id||""),
+      homeName:home.team?.displayName||home.team?.name||match.home.name,
+      awayName:away.team?.displayName||away.team?.name||match.away.name
+    };
+  }).filter(Boolean).sort((a,b)=>b.date-a.date).slice(0,5);
+}
+async function loadHeadToHead(match){
+  const key=match._leaguePath+":"+match.idEvent;
+  if(headToHeadCache.has(key))return headToHeadCache.get(key);
+  try{
+    const json=await fetchJSON(`${ESPN}/site/v2/sports/${match._leaguePath}/summary?event=${encodeURIComponent(match.idEvent)}`);
+    const result={matches:parseHeadToHead(json,match),error:null};
+    headToHeadCache.set(key,result);return result;
+  }catch(error){
+    const result={matches:[],error:error.message};
+    headToHeadCache.set(key,result);return result;
+  }
+}
+function attachRecentForm(match,homeResult,awayResult,headToHead){
+  match._form={home:homeResult.form,away:awayResult.form,errors:[homeResult.error,awayResult.error].filter(Boolean)};
+  match._h2h=headToHead;
+  match._ia=teamAnalysis(match);
+}
 async function loadDay(offset){
   const results=await mapLimit(LEAGUES,6,async league=>{
     try{return{league,matches:await loadScoreboard(league,offset),error:null}}
@@ -242,8 +337,20 @@ function soccerAnalysis(match){
   const table=standingsByLeague[match._leaguePath];
   const average=table?.average||1.35;
   const home=teamAttackDefense(match.home,table),away=teamAttackDefense(match.away,table);
-  const lambdaHome=clamp((home.attack/average)*(away.defense/average)*average*1.15,0.3,3.5);
-  const lambdaAway=clamp((away.attack/average)*(home.defense/average)*average,0.3,3.5);
+  const seasonHome=clamp((home.attack/average)*(away.defense/average)*average*1.15,0.3,3.5);
+  const seasonAway=clamp((away.attack/average)*(home.defense/average)*average,0.3,3.5);
+  const recentHome=match._form?.home,recentAway=match._form?.away;
+  const attackHome=recentHome?.attack??home.attack,defenseHome=recentHome?.defense??home.defense;
+  const attackAway=recentAway?.attack??away.attack,defenseAway=recentAway?.defense??away.defense;
+  const formHome=clamp((attackHome/average)*(defenseAway/average)*average*1.15,0.3,3.5);
+  const formAway=clamp((attackAway/average)*(defenseHome/average)*average,0.3,3.5);
+  let lambdaHome=seasonHome*0.7+formHome*0.3;
+  let lambdaAway=seasonAway*0.7+formAway*0.3;
+  const h2hGames=match._h2h?.matches||[];
+  const h2hAverage=h2hGames.length?h2hGames.reduce((sum,game)=>sum+game.homeScore+game.awayScore,0)/h2hGames.length:0;
+  const h2hBoost=h2hGames.length>=3&&h2hAverage>=3.2?1.05:1;
+  lambdaHome=clamp(lambdaHome*h2hBoost,0.3,3.5);
+  lambdaAway=clamp(lambdaAway*h2hBoost,0.3,3.5);
   const homeGoals=poisson(lambdaHome),awayGoals=poisson(lambdaAway);
   const matrix=[];
   let total=0,homeWins=0,draws=0,awayWins=0;
@@ -254,7 +361,7 @@ function soccerAnalysis(match){
   }
   const tops=matrix.sort((a,b)=>b.probability-a.probability).slice(0,4).map(result=>({score:result.score,p:Math.round(result.probability/total*100)}));
   const [pH,pD,pA]=percentages([homeWins,draws,awayWins]);
-  return{pH,pD,pA,tops,lambdaHome,lambdaAway,home,away,average,real:!!table};
+  return{pH,pD,pA,tops,lambdaHome,lambdaAway,seasonHome,seasonAway,formHome,formAway,h2hAverage,h2hBoost,home,away,average,real:!!table};
 }
 function winRate(team,table){
   const found=findTeam(table,team);
@@ -277,9 +384,47 @@ function prediction(match){
   const a=analysis(match);
   return a.pH>=a.pA?`Victoire ${match.home.name}`:`Victoire ${match.away.name}`;
 }
+function formRecord(form){
+  if(!form)return"forme indisponible";
+  return[[form.wins,"V"],[form.draws,"N"],[form.losses,"D"]].filter(([count])=>count>0).map(([count,label])=>`${count}${label}`).join(" ")||"aucun match récent";
+}
+function formBadges(form){
+  if(!form)return'<span class="text-[10px] text-zinc-400">Forme indisponible</span>';
+  return form.matches.map(game=>`<span class="badge !px-2 !py-1 !mr-1">${game.result}</span>`).join("");
+}
+function headToHeadSummary(match){
+  const games=match._h2h?.matches||[];
+  if(!games.length)return match._h2h?.error?"Face-à-face indisponibles.":"Aucun face-à-face récent.";
+  let homeWins=0,awayWins=0,draws=0;
+  games.forEach(game=>{
+    if(game.homeScore>game.awayScore){
+      if(game.homeId===String(match.home.id)||normalizeName(game.homeName)===normalizeName(match.home.name))homeWins++;else awayWins++;
+    }else if(game.homeScore<game.awayScore){
+      if(game.awayId===String(match.home.id)||normalizeName(game.awayName)===normalizeName(match.home.name))homeWins++;else awayWins++;
+    }else draws++;
+  });
+  return`Face-à-face : ${homeWins} victoire${homeWins>1?"s":""} ${match.home.name} sur ${games.length}${awayWins?`, ${awayWins} ${match.away.name}`:""}${draws?`, ${draws} nul${draws>1?"s":""}`:""}.`;
+}
+function matchAnalysisLine(match){
+  if(match._sport!=="Soccer")return"";
+  const form=match._form||{};
+  return`Forme : ${match.home.name} ${formRecord(form.home)}, ${match.away.name} ${formRecord(form.away)}. ${headToHeadSummary(match)}`;
+}
+function recentFormBlock(team,form){
+  if(!form)return`<div class="mt-3"><p class="font-bold text-yellow-400">${escapeHtml(team.name)} • forme récente</p><p class="text-xs text-zinc-300">Données indisponibles.</p></div>`;
+  const rows=form.matches.map(game=>`<li class="flex justify-between gap-2 py-1"><span><span class="badge !px-2 !py-1">${game.result}</span> ${game.teamScore}-${game.opponentScore} vs ${escapeHtml(game.opponentName)}</span><span class="text-zinc-400">${new Date(game.date).toLocaleDateString("fr-FR",{day:"2-digit",month:"2-digit"})}</span></li>`).join("");
+  return`<div class="mt-3"><p class="font-bold text-yellow-400">${escapeHtml(team.name)} • ${formRecord(form)}</p><ul class="text-xs text-zinc-200">${rows}</ul></div>`;
+}
+function headToHeadBlock(match){
+  const games=match._h2h?.matches||[];
+  if(!games.length)return`<p class="text-xs text-zinc-300 mt-2">${match._h2h?.error?"Confrontations directes indisponibles.":"Aucun face-à-face récent trouvé."}</p>`;
+  const rows=games.map(game=>`<li class="flex justify-between gap-2 py-1"><span>${escapeHtml(game.homeName)} <b>${game.homeScore}-${game.awayScore}</b> ${escapeHtml(game.awayName)}</span><span class="text-zinc-400">${new Date(game.date).toLocaleDateString("fr-FR",{day:"2-digit",month:"2-digit",year:"numeric"})}</span></li>`).join("");
+  return`<ul class="text-xs text-zinc-200 mt-2">${rows}</ul>`;
+}
 function allMatches(){return[...dataByDay["0"],...dataByDay["1"]]}
 
-async function loadAll(){
+async function loadAll(force=false){
+  if(force){formCache.clear();headToHeadCache.clear()}
   const status=document.getElementById("status");
   status.innerText="🧠 Chargement des rencontres ESPN...";
   const [today,tomorrow,leagueTables]=await Promise.all([
@@ -292,6 +437,21 @@ async function loadAll(){
   errorsByDay["0"].push(...leagueTables.filter(result=>result.error).map(result=>result.error));
   dataByDay["0"].forEach(match=>{match._ia=teamAnalysis(match)});
   dataByDay["1"].forEach(match=>{match._ia=teamAnalysis(match)});
+  const soccerMatches=allMatches().filter(match=>match._sport==="Soccer");
+  const uniqueTeams=new Map();
+  soccerMatches.forEach(match=>{
+    for(const team of [match.home,match.away])if(team.id)uniqueTeams.set(match._leaguePath+":"+team.id,{path:match._leaguePath,team});
+  });
+  status.innerText="🧠 Calcul de la forme récente et des confrontations...";
+  const [forms,headToHeads]=await Promise.all([
+    mapLimit([...uniqueTeams.entries()],4,async([key,item])=>[key,await loadRecentForm(item.path,item.team)]),
+    mapLimit(soccerMatches,4,async match=>[match._leaguePath+":"+match.idEvent,await loadHeadToHead(match)])
+  ]);
+  const formByTeam=new Map(forms),headToHeadByMatch=new Map(headToHeads);
+  soccerMatches.forEach(match=>{
+    const getForm=team=>formByTeam.get(match._leaguePath+":"+team.id)||{form:null,error:"équipe sans identifiant ESPN"};
+    attachRecentForm(match,getForm(match.home),getForm(match.away),headToHeadByMatch.get(match._leaguePath+":"+match.idEvent)||{matches:[],error:"confrontations indisponibles"});
+  });
   finish();
 }
 function finish(){
@@ -331,12 +491,13 @@ function render(){
     return `<div onclick="openDetailById('${escapeHtml(match.idEvent)}')" class="card">
       <div class="flex justify-between text-[11px] text-zinc-500"><span>${ICON[match._sport]} ${escapeHtml(match._league)}</span><span>${matchDate(match)}</span></div>
       <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 mt-3">
-        <div class="text-center"><img src="${escapeHtml(match.home.logo)}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${home}</div><div class="text-[10px] text-zinc-400">${escapeHtml(match.home.record?`${match.home.record.wins}V-${match.home.record.losses}D`:"")}</div></div>
+        <div class="text-center"><img src="${escapeHtml(match.home.logo)}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${home}</div><div class="mt-1">${match._sport==="Soccer"?formBadges(match._form?.home):escapeHtml(match.home.record?`${match.home.record.wins}V-${match.home.record.losses}D`:"")}</div></div>
         <div class="font-black text-xl">VS</div>
-        <div class="text-center"><img src="${escapeHtml(match.away.logo)}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${away}</div><div class="text-[10px] text-zinc-400">${escapeHtml(match.away.record?`${match.away.record.wins}V-${match.away.record.losses}D`:"")}</div></div>
+        <div class="text-center"><img src="${escapeHtml(match.away.logo)}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${away}</div><div class="mt-1">${match._sport==="Soccer"?formBadges(match._form?.away):escapeHtml(match.away.record?`${match.away.record.wins}V-${match.away.record.losses}D`:"")}</div></div>
       </div>
       <div class="text-center mt-3"><span class="badge">🧠 ${a.pH}% - ${a.pD}% - ${a.pA}%</span> ${exactScores}</div>
       <div class="text-center text-[12px] text-zinc-600 pt-2">${escapeHtml(prediction(match))}</div>
+      ${match._sport==="Soccer"?`<div class="text-[11px] text-zinc-500 mt-2">${escapeHtml(matchAnalysisLine(match))}</div>`:""}
       <div class="text-center mt-3"><span class="bg-black text-yellow-400 px-4 py-2 rounded-full text-[11px] font-bold">Comparaison IA détaillée →</span></div>
     </div>`;
   }).join("")||'<p class="card">Aucun match ici.</p>';
@@ -374,8 +535,10 @@ function openDetailById(id){
   const detail=document.getElementById("detail");
   const tops=soccer?`<div class="mt-4"><p class="font-bold text-yellow-400">🎯 Scores exacts les plus probables</p>${a.tops.map(item=>`<p class="mt-1"><b>${item.score}</b> • ${item.p}%</p>`).join("")}</div>`:"";
   const metrics=soccer
-    ?`${compareBar("Buts marqués / match",a.home.attack,a.away.attack)}${compareBar("Buts encaissés / match",a.home.defense,a.away.defense)}<p class="text-xs mt-2 text-zinc-300">λ domicile ${a.lambdaHome.toFixed(2)} • λ extérieur ${a.lambdaAway.toFixed(2)} • Moyenne ligue ${a.average.toFixed(2)}</p>`
+    ?`${compareBar("Buts marqués / match",a.home.attack,a.away.attack)}${compareBar("Buts encaissés / match",a.home.defense,a.away.defense)}<p class="text-xs mt-2 text-zinc-300">λ domicile ${a.lambdaHome.toFixed(2)} (${a.seasonHome.toFixed(2)} saison • ${a.formHome.toFixed(2)} forme) • extérieur ${a.lambdaAway.toFixed(2)} (${a.seasonAway.toFixed(2)} • ${a.formAway.toFixed(2)})</p><p class="text-[11px] text-zinc-400">Moyenne ligue ${a.average.toFixed(2)} • λ final : 70% saison + 30% forme${a.h2hBoost>1?" • bonus face-à-face +5%":""}</p>`
     :`${compareBar("Taux de victoire",a.homeRate,a.awayRate)}<p class="text-xs mt-2 text-zinc-300">Probabilités basées sur les bilans de saison.</p>`;
+  const recent=soccer?`<div class="mt-4"><p class="font-bold text-yellow-400">📈 Forme • ${escapeHtml(matchAnalysisLine(match))}</p>${recentFormBlock(match.home,match._form?.home)}${recentFormBlock(match.away,match._form?.away)}</div>`:"";
+  const headToHead=soccer?`<div class="mt-4"><p class="font-bold text-yellow-400">🤝 5 derniers face-à-face</p><p class="text-xs text-zinc-300">${escapeHtml(headToHeadSummary(match))}</p>${headToHeadBlock(match)}</div>`:"";
   detail.innerHTML=`<div class="text-center mt-3">
     <p class="text-xs text-zinc-500">${ICON[match._sport]} ${escapeHtml(match._league)} • ${matchDate(match)}</p>
     <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 my-4">
@@ -386,6 +549,8 @@ function openDetailById(id){
     <div class="bg-black text-white rounded-xl p-4 text-left">
       <h3 class="font-black text-yellow-400">🧠 ${soccer?"MATRICE DE POISSON 0–5":"BILAN DES ÉQUIPES"}</h3>
       ${metrics}
+      ${recent}
+      ${headToHead}
       <div class="grid grid-cols-3 text-center mt-4 bg-zinc-800 rounded-lg py-2">
         <div><div class="font-black text-yellow-400">${a.pH}%</div><div class="text-[10px]">DOMICILE</div></div>
         <div><div class="font-black">${a.pD}%</div><div class="text-[10px]">NUL</div></div>
