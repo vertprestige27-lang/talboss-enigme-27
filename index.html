@@ -121,7 +121,7 @@ function statValue(entry,names){
   }
   return null;
 }
-function recordFromStats(entry){
+function recordFromStats(entry,sport){
   const stats=entry?.stats||[];
   let get=(names)=>statValue(entry,names);
   let wins=get(["wins","won"]),draws=get(["ties","draws"]),losses=get(["losses","lost"]),played=get(["gamesPlayed","eventsPlayed","appearances"]);
@@ -129,7 +129,7 @@ function recordFromStats(entry){
   if((wins==null||losses==null)&&Array.isArray(records)){
     const summary=records.find(record=>record.type==="total"||record.type==="overall")?.summary||records[0]?.summary;
     const values=String(summary||"").match(/\d+/g)?.map(Number)||[];
-    if(values.length>=2){wins??=values[0];losses??=values[1];if(values.length>=3)draws??=values[2]}
+    if(values.length>=2){wins??=values[0];losses??=values[1];if(values.length>=3&&sport==="Soccer")draws??=values[2]}
   }
   if(played==null&&wins!=null&&losses!=null)played=wins+(draws||0)+losses;
   return{wins:wins||0,draws:draws||0,losses:losses||0,played:played||0};
@@ -145,14 +145,14 @@ function collectEntries(node,out=[],seen=new Set()){
   return out;
 }
 function normalizeName(name){return String(name||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"")}
-function parseStandings(json){
+function parseStandings(json,sport){
   const entries=collectEntries(json?.children?.length?json:{children:[json]});
   const teams=new Map(),nameMap=new Map();let goals=0,teamGames=0;
   for(const entry of entries){
     const id=String(entry.team?.id||entry.id||"");
     const scored=statValue(entry,["pointsFor","goalsFor","runsFor"]);
     const conceded=statValue(entry,["pointsAgainst","goalsAgainst","runsAgainst"]);
-    const record=recordFromStats(entry);
+    const record=recordFromStats(entry,sport);
     const played=record.played||statValue(entry,["gamesPlayed","eventsPlayed"])||0;
     const team={id,name:entry.team?.displayName||entry.team?.name||"",scored,conceded,played,...record};
     if(id)teams.set(id,team);
@@ -161,12 +161,12 @@ function parseStandings(json){
   }
   return{teams,nameMap,average:teamGames?goals/teamGames:1.35};
 }
-function recordFromCompetitor(competitor){
+function recordFromCompetitor(competitor,sport){
   const records=competitor?.records||[];
   const summary=records.find(record=>record.type==="total"||record.type==="overall")?.summary||records[0]?.summary||"";
   const values=String(summary).match(/\d+/g)?.map(Number)||[];
   if(values.length<2)return null;
-  const wins=values[0],losses=values[1],draws=values[2]||0;
+  const wins=values[0],losses=values[1],draws=sport==="Soccer"?values[2]||0:0;
   return{wins,losses,draws,played:wins+losses+draws};
 }
 function normalizeEvent(event,league){
@@ -181,7 +181,7 @@ function normalizeEvent(event,league){
     id:String(competitor.team?.id||""),
     name:competitor.team?.displayName||competitor.team?.name||"Équipe",
     logo:competitor.team?.logo||"",
-    record:recordFromCompetitor(competitor)
+    record:recordFromCompetitor(competitor,league.sport)
   });
   return{
     idEvent:String(event.id),name:event.name||"",kickoff,
@@ -205,7 +205,7 @@ async function loadDay(offset){
 async function loadLeagueStandings(league){
   try{
     const json=await fetchJSON(`${ESPN}/v2/sports/${league.path}/standings`);
-    return{path:league.path,table:parseStandings(json),error:null};
+    return{path:league.path,table:parseStandings(json,league.sport),error:null};
   }catch(error){return{path:league.path,table:null,error:`${league.name}: ${error.message}`}}
 }
 function findTeam(table,team){
