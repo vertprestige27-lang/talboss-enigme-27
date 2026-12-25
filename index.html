@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TALBOSS ÉNIGME ULTRA 27 - IA</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+body{background:#f4f4f4;font-family:Arial;padding-bottom:85px}
+.card{background:#fff;border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.tab.active,.day.active{background:#000;color:#fff}
+.hidden{display:none}
+.badge{background:#fef3c7;color:#92400e;padding:5px 10px;border-radius:999px;font-size:11px;font-weight:bold;display:inline-block}
+.bar{height:8px;border-radius:999px;background:#27272a;overflow:hidden}
+.bar>div{height:100%;background:#eab308}
+</style></head>
+<body>
+<div class="bg-black text-white p-4 sticky top-0 z-50">
+<div class="flex items-center gap-3">
+<div class="w-12 h-12 rounded-full border-2 border-yellow-500 flex items-center justify-center font-black bg-zinc-900 shrink-0">T27</div>
+<div><h1 class="font-black leading-tight">TALBOSS ÉNIGME<br>ULTRA 27</h1>
+<p class="text-[11px] text-yellow-400">Les Racines travaillent, les branches brillent.</p></div>
+<button onclick="loadAll(true)" class="ml-auto bg-yellow-500 text-black px-3 py-2 rounded-full font-bold text-xs">Actualiser ↻</button>
+</div>
+<p class="text-center text-sm mt-3 text-zinc-300">🧠 IA de calcul • 10 000 simulations par match</p>
+<p id="todayLabel" class="text-center text-xs text-yellow-400 font-bold mt-1"></p>
+<input id="search" oninput="render()" placeholder="🔍 Rechercher une équipe, une ligue..." class="w-full mt-3 p-3 rounded-xl text-black outline-none">
+</div>
+
+<div class="flex gap-2 p-3 pb-0">
+<button onclick="setDay(-1,this)" class="day flex-1 py-2 rounded-full bg-white font-bold text-xs">⬅ HIER</button>
+<button onclick="setDay(0,this)" class="day active flex-1 py-2 rounded-full bg-white font-bold text-xs">🔴 AUJOURD'HUI</button>
+<button onclick="setDay(1,this)" class="day flex-1 py-2 rounded-full bg-white font-bold text-xs">DEMAIN ➡</button>
+</div>
+<div class="flex gap-2 p-3">
+<button onclick="setSport('all',this)" class="tab active flex-1 py-2 rounded-full bg-white font-bold text-[11px]">TOUT</button>
+<button onclick="setSport('Soccer',this)" class="tab flex-1 py-2 rounded-full bg-white font-bold text-[11px]">⚽ FOOTBALL</button>
+<button onclick="setSport('Basketball',this)" class="tab flex-1 py-2 rounded-full bg-white font-bold text-[11px]">🏀 BASKET</button>
+<button onclick="setSport('Ice Hockey',this)" class="tab flex-1 py-2 rounded-full bg-white font-bold text-[11px]">🏒 HOCKEY</button>
+</div>
+
+<div id="ticketBox" class="mx-3 card !bg-black !text-white">
+<h2 class="font-black">🎟️ TICKET ÉNIGME ULTRA 27</h2>
+<p class="text-xs text-zinc-400">Sélectionnés par l'IA après simulation</p>
+<div id="ticket" class="mt-2 text-sm">🧠 L'IA analyse les matchs...</div>
+<button onclick="copyTicket()" class="w-full mt-3 bg-yellow-500 text-black py-3 rounded-xl font-bold">Copier le ticket</button>
+</div>
+
+<div class="p-3">
+<div class="flex justify-between items-center">
+<h2 class="font-black text-lg" id="titleList">Événements du jour</h2>
+<span id="count" class="bg-black text-white px-2 py-1 rounded-full text-xs">0 matchs</span>
+</div>
+<p id="status" class="text-sm text-zinc-500 my-2">Chargement...</p>
+<div id="list"></div>
+</div>
+
+<div id="modal" class="hidden fixed inset-0 bg-black/70 z-[99] p-4 overflow-auto">
+<div class="bg-white rounded-2xl p-4 max-w-md mx-auto mt-5">
+<button onclick="closeModal()" class="font-bold">← Retour</button>
+<div id="detail"></div>
+</div></div>
+
+<div class="fixed bottom-0 left-0 right-0 bg-white border-t flex justify-around py-3 font-bold text-xs z-50">
+<span onclick="showHome()">🏠 Accueil</span>
+<span onclick="document.getElementById('ticketBox').scrollIntoView({behavior:'smooth'})">🎟️ Ticket</span>
+<span onclick="showFavs()">⭐ Favoris</span>
+<span onclick="alert('IA TALBOSS : forme 5 matchs + attaque/défense + Poisson + 10000 simulations. Aucun score garanti à 100%.')">🧠 IA</span>
+</div>
+
+<script>
+const ICON={Soccer:"⚽",Basketball:"🏀","Ice Hockey":"🏒"};
+const STARS={"Arsenal":"Bukayo Saka","Manchester City":"Erling Haaland","Liverpool":"Mohamed Salah","Chelsea":"Cole Palmer","Real Madrid":"Kylian Mbappé","Barcelona":"Robert Lewandowski","Inter":"Lautaro Martínez","Bayern":"Harry Kane","Paris SG":"Ousmane Dembélé","Marseille":"Mason Greenwood","Lakers":"LeBron James","Warriors":"Stephen Curry","Celtics":"Jayson Tatum","Spurs":"Victor Wembanyama","Oilers":"Connor McDavid","Maple Leafs":"Auston Matthews","Penguins":"Sidney Crosby","Capitals":"Alex Ovechkin"};
+function star(t){t=t.toLowerCase();for(let k in STARS)if(t.includes(k.toLowerCase()))return STARS[k];return null}
+
+let dataByDay={"-1":[],"0":[],"1":[]},currentDay=0,currentSport='all',showFav=false,ticketText='';
+let favs=JSON.parse(localStorage.getItem('t27favs')||'[]');
+let teamCache=JSON.parse(localStorage.getItem('t27teams')||'{}');
+
+function dateStr(o){let d=new Date();d.setDate(d.getDate()+o);return d.toISOString().slice(0,10)}
+function dateFR(o){let d=new Date();d.setDate(d.getDate()+o);return d.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'})}
+document.getElementById('todayLabel').innerText='📅 '+dateFR(0);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+async function fetchJSON(url){
+  for(let u of [url,'https://corsproxy.io/?url='+encodeURIComponent(url)]){
+    try{let r=await fetch(u);if(r.ok){let j=await r.json();if(j)return j}}catch(e){}
+  }
+  return null;
+}
+
+/* IA 1 : forme réelle sur 5 derniers matchs */
+async function teamStats(teamId){
+  if(!teamId)return null;
+  if(teamCache[teamId]&&Date.now()-teamCache[teamId].t<6*3600*1000)return teamCache[teamId].s;
+  let j=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventslast.php?id='+teamId);
+  if(!j||!j.results)return null;
+  let played=0,scored=0,conceded=0,wins=0,draws=0,losses=0,form=[];
+  j.results.slice(0,5).forEach(e=>{
+    if(e.intHomeScore==null)return;
+    let home=String(e.idHomeTeam)===String(teamId);
+    let gf=home?+e.intHomeScore:+e.intAwayScore;
+    let ga=home?+e.intAwayScore:+e.intHomeScore;
+    played++;scored+=gf;conceded+=ga;
+    if(gf>ga){wins++;form.push('V')}else if(gf===ga){draws++;form.push('N')}else{losses++;form.push('D')}
+  });
+  if(!played)return null;
+  let s={played,attack:scored/played,defense:conceded/played,wins,draws,losses,form:form.join(' '),points:wins*3+draws};
+  teamCache[teamId]={t:Date.now(),s};
+  localStorage.setItem('t27teams',JSON.stringify(teamCache));
+  return s;
+}
+
+const AVG={Soccer:{att:1.35,home:1.18},"Ice Hockey":{att:3.05,home:1.08},Basketball:{att:111,home:1.03}};
+function randPoisson(l){let L=Math.exp(-l),k=0,p=1;do{k++;p*=Math.random()}while(p>L);return k-1}
+function randNormal(mu,sd){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return mu+sd*Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+
+/* IA 2 : comparaison + 10 000 simulations */
+function analyseIA(m,hs,as){
+  const avg=AVG[m._sport]||AVG.Soccer;
+  let real=!!(hs&&as);
+  hs=hs||{attack:avg.att,defense:avg.att,form:'- - -',points:7};
+  as=as||{attack:avg.att,defense:avg.att,form:'- - -',points:7};
+  let formH=1+(hs.points-7.5)/100,formA=1+(as.points-7.5)/100;
+  let xH=(hs.attack/avg.att)*(as.defense/avg.att)*avg.att*avg.home*formH;
+  let xA=(as.attack/avg.att)*(hs.defense/avg.att)*avg.att*formA;
+  if(m._sport==='Soccer'){xH=Math.min(3.8,Math.max(.25,xH));xA=Math.min(3.5,Math.max(.2,xA))}
+  if(m._sport==='Ice Hockey'){xH=Math.min(6,Math.max(1.2,xH));xA=Math.min(6,Math.max(1.1,xA))}
+  if(m._sport==='Basketball'){xH=Math.min(135,Math.max(92,xH));xA=Math.min(135,Math.max(92,xA))}
+
+  let N=10000,wH=0,wD=0,wA=0,over=0,btts=0,scores={};
+  let line=m._sport==='Soccer'?2.5:m._sport==='Ice Hockey'?5.5:Math.round(xH+xA)-.5;
+  for(let i=0;i<N;i++){
+    let h,a;
+    if(m._sport==='Basketball'){h=Math.round(randNormal(xH,11));a=Math.round(randNormal(xA,11));if(h===a)h++}
+    else{h=randPoisson(xH);a=randPoisson(xA)}
+    if(h>a)wH++;else if(h===a)wD++;else wA++;
+    if(h+a>line)over++;
+    if(h>0&&a>0)btts++;
+    let key=h+'-'+a;scores[key]=(scores[key]||0)+1;
+  }
+  let tops=Object.entries(scores).sort((x,y)=>y[1]-x[1]).slice(0,3).map(([s,c])=>({s,p:Math.round(c/N*100)}));
+  let pH=Math.round(wH/N*100),pD=Math.round(wD/N*100),pA=Math.round(wA/N*100);
+  let homeWin=pH>=pA,proba=Math.max(pH,pA);
+  let conf=Math.min(90,Math.max(52,proba+22+(real?5:0)));
+  let cote=Math.min(3.4,Math.max(1.22,parseFloat((100/Math.max(proba,18)*.93).toFixed(2))));
+  let scorerTeam=homeWin?m.strHomeTeam:m.strAwayTeam;
+  let scorerName=star(scorerTeam);
+  let unit=m._sport==='Basketball'?0:2;
+  let reasons=[];
+  if(hs.attack!==as.attack)reasons.push('Attaque : '+hs.attack.toFixed(unit)+' vs '+as.attack.toFixed(unit)+' par match');
+  if(hs.defense!==as.defense)reasons.push('Défense encaissée : '+hs.defense.toFixed(unit)+' vs '+as.defense.toFixed(unit)+' par match');
+  reasons.push('Forme 5 matchs : '+hs.points+' pts vs '+as.points+' pts');
+  reasons.push('Avantage domicile : +'+Math.round((avg.home-1)*100)+'%');
+
+  return{real,hs,as,xH,xA,pH,pD,pA,tops,score:tops[0].s,scoreProba:tops[0].p,
+    pron:'Victoire '+(homeWin?m.strHomeTeam:m.strAwayTeam),proba,conf,cote,
+    over:'Over '+line+' : '+Math.round(over/N*100)+'%',
+    btts:m._sport==='Soccer'?'Les 2 équipes marquent : '+Math.round(btts/N*100)+'%':'',
+    scorer:scorerName?scorerName+' ('+scorerTeam+')':'Buteur principal de '+scorerTeam,
+    scorerLabel:m._sport==='Basketball'?'Meilleur marqueur probable':'Buteur probable',
+    reasons};
+}
+function analyseFast(m){return m._ia||analyseIA(m,null,null)}
+
+async function loadDay(offset){
+  let d=dateStr(offset),out=[],seen=new Set();
+  for(let sport of ["Soccer","Basketball","Ice Hockey"]){
+    let j=await fetchJSON('https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d='+d+'&s='+encodeURIComponent(sport));
+    if(j&&j.events)j.events.forEach(e=>{
+      if(!seen.has(e.idEvent)){seen.add(e.idEvent);out.push({...e,_sport:sport,_league:e.strLeague||sport)}
+    });
+    await sleep(500);
+  }
+  const big=["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions","NBA","NHL","Europa"];
+  out.sort((a,b)=>{
+    let ba=big.some(x=>(a._league||'').includes(x))?0:1;
+    let bb=big.some(x=>(b._league||'').includes(x))?0:1;
+    return ba-bb||(a.strTime||'').localeCompare(b.strTime||'');
+  });
+  return out;
+}
+
+async function enrichToday(){
+  let list=dataByDay["0"].filter(m=>m.intHomeScore==null).slice(0,24);
+  for(let m of list){
+    let hs=await teamStats(m.idHomeTeam);
+    let as=await teamStats(m.idAwayTeam);
+    m._ia=analyseIA(m,hs,as);
+    await sleep(250);
+  }
+}
+
+async function loadAll(force=false){
+  document.getElementById('status').innerText='🧠 IA : chargement des matchs...';
+  dataByDay["0"]=await loadDay(0);render();
+  document.getElementById('status').innerText='🧠 IA : calcul des formes...';
+  await enrichToday();render();buildTicket();
+  dataByDay["-1"]=await loadDay(-1);
+  dataByDay["1"]=await loadDay(1);
+  finish();
+}
+function finish(){
+  let n=dataByDay[String(currentDay)].length;
+  document.getElementById('status').innerText=n?'✅ IA à jour • '+dateFR(currentDay)+' • '+n+' matchs':'Aucun match / API saturée. Actualiser ↻ dans 2 minutes.';
+  render();buildTicket();
+}
+function setDay(d,btn){currentDay=d;showFav=false;document.querySelectorAll('.day').forEach(b=>b.classList.remove('active'));btn.classList.add('active');finish()}
+function setSport(s,btn){currentSport=s;showFav=false;document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));btn.classList.add('active');render()}
+function showHome(){showFav=false;render();window.scrollTo({top:0,behavior:'smooth'})}
+function showFavs(){showFav=true;render()}
+function allMatches(){return[...dataByDay["-1"],...dataByDay["0"],...dataByDay["1"]]}
+
+function render(){
+  let q=document.getElementById('search').value.toLowerCase();
+  let f=showFav?allMatches().filter(m=>favs.includes(m.idEvent))
+    :dataByDay[String(currentDay)].filter(m=>currentSport==='all'||m._sport===currentSport);
+  if(q)f=f.filter(m=>(m.strHomeTeam+' '+m.strAwayTeam+' '+m._league).toLowerCase().includes(q));
+  document.getElementById('count').innerText=f.length+' matchs';
+  document.getElementById('list').innerHTML=f.map(m=>{
+    let a=analyseFast(m),done=m.intHomeScore!=null&&m.intAwayScore!=null;
+    return `<div onclick="openDetailById('${m.idEvent}')" class="card">
+    <div class="flex justify-between text-[11px] text-zinc-500"><span>${ICON[m._sport]} ${m._league}</span><span>${m.dateEvent||''} ${m.strTime||''}</span></div>
+    <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 mt-3">
+    <div class="text-center"><img src="${m.strHomeTeamBadge||''}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${m.strHomeTeam}</div><div class="text-[10px] text-zinc-400">${a.hs.form}</div></div>
+    <div class="font-black text-xl">${done?m.intHomeScore+' - '+m.intAwayScore:'VS'}</div>
+    <div class="text-center"><img src="${m.strAwayTeamBadge||''}" class="w-11 h-11 mx-auto object-contain" onerror="this.remove()"><div class="font-bold text-[13px] mt-1">${m.strAwayTeam}</div><div class="text-[10px] text-zinc-400">${a.as.form}</div></div></div>
+    ${done?'<div class="text-center mt-2"><span class="badge">✅ TERMINÉ</span></div>'
+    :`<div class="text-center mt-3"><span class="badge">🧠 ${a.pH}% - ${a.pD}% - ${a.pA}%</span> <span class="badge">🎯 ${a.score}</span>
+      <div class="text-[12px] text-zinc-600 pt-2">${a.pron} • <b>${a.scorer}</b></div></div>`}
+    <div class="text-center mt-3"><span class="bg-black text-yellow-400 px-4 py-2 rounded-full text-[11px] font-bold">Comparaison IA détaillée →</span></div></div>`;
+  }).join('')||'<p class="card">Aucun match ici.</p>';
+}
+
+function buildTicket(){
+  let today=dataByDay["0"].filter(m=>m.intHomeScore==null);
+  if(!today.length){document.getElementById('ticket').innerHTML='Pas de match à venir aujourd\'hui.';return}
+  let sorted=[...today].sort((a,b)=>analyseFast(b).conf-analyseFast(a).conf),picks=[];
+  ['Soccer','Soccer','Basketball','Ice Hockey'].forEach(s=>{
+    let m=sorted.find(x=>x._sport===s&&!picks.includes(x));if(m)picks.push(m);
+  });
+  let rest=sorted.filter(m=>!picks.includes(m));
+  while(picks.length<4&&rest.length)picks.push(rest.shift());
+  let total=1,confSum=0;
+  ticketText='🎟️ TICKET TALBOSS ÉNIGME ULTRA 27 (IA)\n'+dateFR(0)+'\n\n';
+  let html=picks.map(m=>{
+    let a=analyseFast(m);total*=a.cote;confSum+=a.conf;
+    ticketText+=ICON[m._sport]+' '+m.strHomeTeam+' vs '+m.strAwayTeam+'\n➡️ '+a.pron+' @'+a.cote.toFixed(2)+' ('+a.proba+'%) | Score '+a.score+'\n';
+    return `<div class="border-b border-zinc-700 py-2"><div class="flex justify-between gap-2"><span>${ICON[m._sport]} ${m.strHomeTeam} vs ${m.strAwayTeam}</span><b>@${a.cote.toFixed(2)}</b></div><div class="text-yellow-400 text-xs">🧠 ${a.pron} ${a.proba}% • Score ${a.score} • Confiance ${a.conf}%</div></div>`;
+  }).join('');
+  let conf=Math.round(confSum/picks.length);
+  ticketText+='\nCote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%';
+  document.getElementById('ticket').innerHTML=html+'<p class="font-black mt-3 text-yellow-400">Cote totale: '+total.toFixed(2)+' • Confiance IA: '+conf+'%</p>';
+}
+function copyTicket(){
+  if(!ticketText)return alert('Attends l\'IA');
+  navigator.clipboard.writeText(ticketText).then(()=>alert('Ticket copié ✅')).catch(()=>prompt('Copie :',ticketText));
+}
+
+function compareBar(label,vH,vA,unit,lowerBetter=false){
+  let total=(vH+vA)||1;
+  let pct=lowerBetter?Math.round(vA/total*100):Math.round(vH/total*100);
+  return `<div class="mt-2"><div class="flex justify-between text-xs"><span><b>${vH.toFixed(unit)}</b></span><span class="text-zinc-400">${label}</span><span><b>${vA.toFixed(unit)}</b></span></div><div class="bar mt-1"><div style="width:${pct}%"></div></div></div>`;
+}
+
+async function openDetailById(id){
+  let m=allMatches().find(x=>String(x.idEvent)===String(id));if(!m)return;
+  document.getElementById('detail').innerHTML='<p class="text-center py-8 font-bold">🧠 IA : 5 derniers matchs + 10 000 simulations...</p>';
+  document.getElementById('modal').classList.remove('hidden');
+  if(!m._ia){
+    let hs=await teamStats(m.idHomeTeam);
+    let as=await teamStats(m.idAwayTeam);
+    m._ia=analyseIA(m,hs,as);
+  }
+  let a=m._ia,done=m.intHomeScore!=null,unit=m._sport==='Basketball'?0:2;
+  document.getElementById('detail').innerHTML=`<div class="text-center mt-3">
+  <p class="text-xs text-zinc-500">${ICON[m._sport]} ${m._league} • ${m.dateEvent||''} ${m.strTime||''}</p>
+  <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 my-4">
+  <div><img src="${m.strHomeTeamBadge||''}" class="w-16 h-16 mx-auto object-contain" onerror="this.remove()"><b class="text-sm">${m.strHomeTeam}</b><div class="text-xs text-zinc-500">${a.hs.form}</div></div>
+  <div class="font-black text-2xl">${done?m.intHomeScore+' - '+m.intAwayScore:'VS'}</div>
+  <div><img src="${m.strAwayTeamBadge||''}" class="w-16 h-16 mx-auto object-contain" onerror="this.remove()"><b class="text-sm">${m.strAwayTeam}</b><div class="text-xs text-zinc-500">${a.as.form}</div></div></div>
+  <div class="bg-black text-white rounded-xl p-4 text-left">
+  <h3 class="font-black text-yellow-400">🧠 COMPARAISON IA ${a.real?'(vraies stats 5 matchs)':'(stats limitées)'}</h3>
+  ${compareBar('⚔️ Attaque / match',a.hs.attack,a.as.attack,unit)}
+  ${compareBar('🛡️ Défense encaissée / match',a.hs.defense,a.as.defense,unit,true)}
+  ${compareBar('🔥 Forme (points / 15)',a.hs.points,a.as.points,0)}
+  ${compareBar(m._sport==='Basketball'?'🏀 Points attendus':'🎯 Buts attendus (xG)',a.xH,a.xA,unit)}
+  <div class="grid grid-cols-3 text-center mt-4 bg-zinc-800 rounded-lg py-2">
+  <div><div class="font-black text-yellow-400">${a.pH}%</div><div class="text-[10px]">DOMICILE</div></div>
+  <div><div class="font-black">${a.pD}%</div><div class="text-[10px]">NUL</div></div>
+  <div><div class="font-black text-yellow-400">${a.pA}%</div><div class="text-[10px]">EXTÉRIEUR</div></div></div>
+  <p class="mt-3">🎯 Score exact : <b class="text-yellow-400 text-lg">${a.score}</b> (${a.scoreProba}%)</p>
+  <p class="text-xs text-zinc-300">Top scores : ${a.tops.map(t=>t.s+' ('+t.p+'%)').join(' • ')}</p>
+  <p class="mt-2">Pronostic IA : <b>${a.pron} @${a.cote.toFixed(2)}</b></p>
+  <p>${a.over}</p>${a.btts?'<p>'+a.btts+'</p>':''}
+  <div class="bg-zinc-800 rounded-lg p-3 mt-3"><p class="font-bold text-yellow-400">⭐ ${a.scorerLabel}</p><p><b>${a.scorer}</b></p></div>
+  <div class="mt-3"><p class="font-bold text-yellow-400">💡 Pourquoi l'IA dit ça :</p>
+  <ul class="text-sm text-zinc-200 list-disc pl-5">${a.reasons.map(r=>'<li>'+r+'</li>').join('')}</ul></div>
+  <p class="mt-3">Confiance IA : <b>${a.conf}%</b></p>
+  <div class="bar mt-1"><div style="width:${a.conf}%"></div></div>
+  <p class="text-[11px] mt-3 text-zinc-400">⚠️ 10 000 simulations, pas une garantie.</p></div>
+  <button onclick="toggleFav('${m.idEvent}')" class="w-full mt-3 bg-black text-white py-3 rounded-xl font-bold">${favs.includes(m.idEvent)?'Retirer des Favoris ⭐':'Ajouter aux Favoris ⭐'}</button></div>`;
+}
+function toggleFav(id){
+  favs=favs.includes(id)?favs.filter(x=>x!==id):[...favs,id];
+  localStorage.setItem('t27favs',JSON.stringify(favs));
+  alert('Favoris mis à jour ⭐');closeModal();render();
+}
+function closeModal(){document.getElementById('modal').classList.add('hidden')}
+loadAll();
+</script>
+</body></html>
