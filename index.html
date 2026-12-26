@@ -77,25 +77,9 @@ const pct=p=>Math.round(p*100)+"%";
 const odd=p=>Math.max(1.01,Math.min(80,.92/Math.max(p,.012))).toFixed(2);
   function fmtDate(d){return new Date(d).toLocaleString("fr-FR",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}
 function poisson(k,l){let f=1;for(let i=2;i<=k;i++)f*=i;return Math.exp(-l)*Math.pow(l,k)/f}
-function exactScoreLambdas(ph,pd,pa,over25){
- let low=.1,high=8;
- for(let i=0;i<40;i++){
-  const total=(low+high)/2,over=1-Math.exp(-total)*(1+total+total*total/2);
-  if(over<over25)low=total;else high=total;
- }
- const total=(low+high)/2,max=8;
- let best={error:Infinity,home:total/2,away:total/2};
- for(let share=.02;share<.99;share+=.01){
-  const home=total*share,away=total-home;
-  let homeWin=0,draw=0,awayWin=0;
-  for(let h=0;h<=max;h++)for(let a=0;a<=max;a++){
-   const probability=poisson(h,home)*poisson(a,away);
-   if(h>a)homeWin+=probability;else if(h===a)draw+=probability;else awayWin+=probability;
-  }
-  const error=(homeWin-ph)**2+(draw-pd)**2+(awayWin-pa)**2;
-  if(error<best.error)best={error,home,away};
- }
- return {home:best.home,away:best.away};
+function probableExactScore(homeGoals,awayGoals){
+ const h=Math.round(homeGoals),a=Math.round(awayGoals);
+ return {h,a,p:poisson(h,homeGoals)*poisson(a,awayGoals)};
 }
 function recordStrength(r){
  if(!r)return .5;
@@ -112,7 +96,7 @@ function analyze(m){
  let base=m.sport==="soccer"?1.35:m.sport==="hockey"?3.1:114;
  let xh=Math.max(.15,base*Math.exp(diff/2)),xa=Math.max(.15,base*Math.exp(-diff/2));
  if(m.sport==="basketball"){xh=Math.max(88,xh);xa=Math.max(88,xa)}
- let ph=0,pd=0,pa=0,scores=[];
+ let ph=0,pd=0,pa=0,scores=[],probableScore=m.sport==="soccer"?probableExactScore(xh,xa):null;
  const max=m.sport==="soccer"?8:m.sport==="hockey"?10:0;
  if(m.sport==="basketball"){
   ph=1/(1+Math.exp(-(xh-xa)/7));pa=1-ph;
@@ -153,13 +137,7 @@ function analyze(m){
   add("Les deux marquent","Les deux équipes marquent : Oui",btts);
   add("Les deux marquent","Les deux équipes marquent : Non",1-btts);
   if(m.sport==="soccer"){
-   const over25=scores.reduce((probability,score)=>probability+(score.h+score.a>2.5?score.p:0),0);
-   const lambdas=exactScoreLambdas(ph,pd,pa,over25),exactScores=[];
-   for(let h=0;h<=4;h++)for(let a=0;a<=4;a++){
-    exactScores.push({h,a,p:poisson(h,lambdas.home)*poisson(a,lambdas.away)});
-   }
-   exactScores.sort((a,b)=>b.p-a.p).slice(0,6)
-    .forEach(s=>add("Score exact","Score exact "+s.h+"-"+s.a,s.p));
+   add("Score exact","Score exact "+probableScore.h+"-"+probableScore.a,probableScore.p);
   }else{
    scores.slice(0,6).forEach(s=>add("Score exact","Score exact "+s.h+"-"+s.a,s.p));
   }
@@ -173,7 +151,7 @@ function analyze(m){
   add("Handicap","Handicap "+m.home.name+" ("+(handicap>0?"+":"")+handicap+")",homeCover);
   add("Handicap","Handicap "+m.away.name+" ("+(-handicap>0?"+":"")+(-handicap)+")",1-homeCover);
  });
- return {ph,pd,pa,xh,xa,markets};
+ return {ph,pd,pa,xh,xa,probableScore,markets};
 }
 function datesParam(offset){
  const d=new Date();d.setDate(d.getDate()+offset);
@@ -232,12 +210,16 @@ function bestPick(m){
 }
 function matchCard(m){
  const a=m.analysis,b=bestPick(m),fav=favorites.includes(m.id);
+ const probableScore=a.probableScore;
+ const scoreLabel=probableScore
+  ?probableScore.h+"-"+probableScore.a+" • "+precisePct(probableScore.p)
+  :Math.round(a.xh)+"-"+Math.round(a.xa);
  return '<div class="card"><div class="league">'+m.icon+" "+esc(m.league)+" • "+fmtDate(m.date)+'</div>'+
  '<div class="teams">'+esc(m.home.name)+" vs "+esc(m.away.name)+"</div>"+
  '<div class="meta">'+esc(m.venue||"")+(m.home.record?"<br>Bilan : "+esc(m.home.record)+" / "+esc(m.away.record):"")+"</div>"+
  '<div class="bar"><i class="h" style="width:'+(a.ph*100)+'%"></i><i class="d" style="width:'+(a.pd*100)+'%"></i><i class="a" style="width:'+(a.pa*100)+'%"></i></div>'+
  '<div class="meta">1 : '+pct(a.ph)+(m.sport==="soccer"?" • N : "+pct(a.pd):"")+" • 2 : "+pct(a.pa)+
- "<br>Score probable : "+Math.round(a.xh)+"-"+Math.round(a.xa)+"</div>"+
+ "<br>Score probable : "+scoreLabel+"</div>"+
  (b?'<div class="pick" style="margin:10px 0">⭐ <b>'+esc(b.label)+"</b><br>"+pct(b.p)+" • cote estimée "+odd(b.p)+"</div>":"")+
  '<div class="grid"><button onclick="openMatch(\''+m.id+'\')">Voir le détail</button>'+
  '<button class="alt" onclick="toggleFav(\''+m.id+'\')">'+(fav?"⭐ Favori":"☆ Favori")+"</button></div></div>";
