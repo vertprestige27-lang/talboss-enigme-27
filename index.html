@@ -69,6 +69,7 @@ const LEAGUES=[
 {id:"nba",name:"NBA",sport:"basketball",icon:"🏀"},
 {id:"nhl",name:"Hockey NHL",sport:"hockey",icon:"🏒"}];
 let allMatches=[],activeLeague="all",favorites=JSON.parse(localStorage.getItem("talbossFavs")||"[]"),aiTicketCopies=[];
+let loadedMatchDay=null,matchLoadInProgress=false,matchRefreshTimer=null;
 let aiConversation={target:null,sport:null,lastTicket:null,previousTickets:[]};
 const AI_MIN_PICK_PROBABILITY=.55,AI_MAX_PICK_PROBABILITY=.92,AI_MAX_PICK_ODDS=3;
 const $=id=>document.getElementById(id);
@@ -153,14 +154,27 @@ function analyze(m){
  });
  return {ph,pd,pa,xh,xa,probableScore,markets};
 }
-function datesParam(offset){
- const d=new Date();d.setDate(d.getDate()+offset);
+function datesParam(offset,from=new Date()){
+ const d=new Date(from);d.setHours(0,0,0,0);d.setDate(d.getDate()+offset);
  return d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0");
 }
-async function fetchLeague(l){
- const results=await Promise.all(Array.from({length:6},async(_,offset)=>{
-  const url="https://site.api.espn.com/apis/site/v2/sports/"+l.sport+"/"+l.id+"/scoreboard?dates="+datesParam(offset)+"&limit=100";
-  const r=await fetch(url);
+function matchDateWindow(from=new Date()){
+ const start=new Date(from);start.setHours(0,0,0,0);
+ const end=new Date(start);end.setDate(end.getDate()+6);
+ return{start,end,dates:Array.from({length:6},(_,offset)=>datesParam(offset,start))};
+}
+function scheduleMatchRefresh(){
+ clearTimeout(matchRefreshTimer);
+ const now=new Date(),next=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
+ matchRefreshTimer=setTimeout(()=>{
+  if(document.visibilityState==="visible")loadAll();
+  else scheduleMatchRefresh();
+ },next.getTime()-now.getTime()+1000);
+}
+async function fetchLeague(l,dates){
+ const results=await Promise.all(dates.map(async date=>{
+  const url="https://site.api.espn.com/apis/site/v2/sports/"+l.sport+"/"+l.id+"/scoreboard?dates="+date+"&limit=100";
+  const r=await fetch(url,{cache:"no-store"});
   if(!r.ok)throw new Error("HTTP "+r.status+" "+r.statusText+" ("+url+")");
   return r.json();
  }));
@@ -185,13 +199,31 @@ async function fetchLeague(l){
  }).filter(Boolean);
 }
 async function loadAll(){
+ if(matchLoadInProgress)return;
+ matchLoadInProgress=true;
+ const range=matchDateWindow();
+ loadedMatchDay=range.dates[0];
  renderTabs();renderMarketChecks();
- const results=await Promise.allSettled(LEAGUES.map(fetchLeague));
- allMatches=results.filter(r=>r.status==="fulfilled").flatMap(r=>r.value)
-  .sort((a,b)=>new Date(a.date)-new Date(b.date));
- $("status").textContent=allMatches.length+" matchs chargés";
- renderMatches();renderFavorites();renderHistory();
-   }function showView(v){
+ try{
+  const results=await Promise.allSettled(LEAGUES.map(league=>fetchLeague(league,range.dates)));
+  allMatches=results.filter(r=>r.status==="fulfilled").flatMap(r=>r.value)
+   .filter(match=>{
+    const date=new Date(match.date).getTime();
+    return Number.isFinite(date)&&date>=range.start.getTime()&&date<range.end.getTime();
+   }).sort((a,b)=>new Date(a.date)-new Date(b.date));
+  const lastDay=new Date(range.end);lastDay.setDate(lastDay.getDate()-1);
+  $("status").textContent=allMatches.length+" matchs chargés du "+range.start.toLocaleDateString("fr-FR")+" au "+lastDay.toLocaleDateString("fr-FR");
+  renderMatches();renderFavorites();renderHistory();
+ }finally{
+  matchLoadInProgress=false;
+  if(loadedMatchDay!==datesParam(0))loadAll();
+  else scheduleMatchRefresh();
+ }
+}
+document.addEventListener("visibilitychange",()=>{
+ if(document.visibilityState==="visible"&&datesParam(0)!==loadedMatchDay)loadAll();
+});
+function showView(v){
  $("homeView").style.display=v==="home"?"block":"none";
  $("ticketView").style.display=v==="ticket"?"block":"none";
  $("favView").style.display=v==="fav"?"block":"none";
