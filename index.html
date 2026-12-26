@@ -77,6 +77,26 @@ const pct=p=>Math.round(p*100)+"%";
 const odd=p=>Math.max(1.01,Math.min(80,.92/Math.max(p,.012))).toFixed(2);
   function fmtDate(d){return new Date(d).toLocaleString("fr-FR",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}
 function poisson(k,l){let f=1;for(let i=2;i<=k;i++)f*=i;return Math.exp(-l)*Math.pow(l,k)/f}
+function exactScoreLambdas(ph,pd,pa,over25){
+ let low=.1,high=8;
+ for(let i=0;i<40;i++){
+  const total=(low+high)/2,over=1-Math.exp(-total)*(1+total+total*total/2);
+  if(over<over25)low=total;else high=total;
+ }
+ const total=(low+high)/2,max=8;
+ let best={error:Infinity,home:total/2,away:total/2};
+ for(let share=.02;share<.99;share+=.01){
+  const home=total*share,away=total-home;
+  let homeWin=0,draw=0,awayWin=0;
+  for(let h=0;h<=max;h++)for(let a=0;a<=max;a++){
+   const probability=poisson(h,home)*poisson(a,away);
+   if(h>a)homeWin+=probability;else if(h===a)draw+=probability;else awayWin+=probability;
+  }
+  const error=(homeWin-ph)**2+(draw-pd)**2+(awayWin-pa)**2;
+  if(error<best.error)best={error,home,away};
+ }
+ return {home:best.home,away:best.away};
+}
 function recordStrength(r){
  if(!r)return .5;
  const p=String(r).split("-").map(Number);
@@ -132,7 +152,17 @@ function analyze(m){
   const btts=(1-Math.exp(-xh))*(1-Math.exp(-xa));
   add("Les deux marquent","Les deux équipes marquent : Oui",btts);
   add("Les deux marquent","Les deux équipes marquent : Non",1-btts);
-  scores.slice(0,6).forEach(s=>add("Score exact","Score exact "+s.h+"-"+s.a,s.p));
+  if(m.sport==="soccer"){
+   const over25=scores.reduce((probability,score)=>probability+(score.h+score.a>2.5?score.p:0),0);
+   const lambdas=exactScoreLambdas(ph,pd,pa,over25),exactScores=[];
+   for(let h=0;h<=4;h++)for(let a=0;a<=4;a++){
+    exactScores.push({h,a,p:poisson(h,lambdas.home)*poisson(a,lambdas.away)});
+   }
+   exactScores.sort((a,b)=>b.p-a.p).slice(0,6)
+    .forEach(s=>add("Score exact","Score exact "+s.h+"-"+s.a,s.p));
+  }else{
+   scores.slice(0,6).forEach(s=>add("Score exact","Score exact "+s.h+"-"+s.a,s.p));
+  }
  }
 
  const handicaps=m.sport==="soccer"?[-1.5,-.5,.5,1.5]:m.sport==="hockey"?[-1.5,.5,1.5]:[-9.5,-4.5,4.5,9.5];
