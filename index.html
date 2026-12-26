@@ -121,8 +121,17 @@ function analyze(m){
   scores.slice(0,6).forEach(s=>add("Score exact","Score exact "+s.h+"-"+s.a,s.p));
  }
 
- const handicaps=m.sport==="soccer"?[-1.5,-.5,.5,1.5]:m.sport==="hockey"?[-1.5,.5,1.5]:[-9.5,-4.5,
-                                                                           function datesParam(){
+ const handicaps=m.sport==="soccer"?[-1.5,-.5,.5,1.5]:m.sport==="hockey"?[-1.5,.5,1.5]:[-9.5,-4.5,4.5,9.5];
+ handicaps.forEach(handicap=>{
+  const homeCover=m.sport==="basketball"
+   ?1/(1+Math.exp(-(xh-xa+handicap)/18))
+   :scores.reduce((probability,score)=>probability+(score.h-score.a+handicap>0?score.p:0),0);
+  add("Handicap","Handicap "+m.home.name+" ("+(handicap>0?"+":"")+handicap+")",homeCover);
+  add("Handicap","Handicap "+m.away.name+" ("+(-handicap>0?"+":"")+(-handicap)+")",1-homeCover);
+ });
+ return {ph,pd,pa,xh,xa,markets};
+}
+function datesParam(){
  const f=d=>d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0");
  const a=new Date(),b=new Date(Date.now()+5*864e5);
  return f(a)+"-"+f(b);
