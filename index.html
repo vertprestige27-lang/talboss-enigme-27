@@ -22,6 +22,12 @@ label{display:block;margin:7px 0}.check{display:inline-block;background:#14301f;
 nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-index:6;border-top:1px solid #1b5e20;padding-bottom:env(safe-area-inset-bottom)}nav button{flex:1;min-width:0;background:none;color:#fff;border-radius:0;padding:13px 2px;font-size:13px}
 #modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:9;overflow:auto;padding:14px}#modal .card{max-width:720px;margin:20px auto}
 .small{font-size:13px;color:#c8e6c9;line-height:1.55}.err{color:#ff8a80}
+.chat-log{height:min(55vh,520px);overflow:auto;display:flex;flex-direction:column;gap:10px;padding:8px 0}
+.chat-message{max-width:95%;padding:11px;border-radius:12px;background:#14301f;line-height:1.5;overflow-wrap:anywhere}
+.chat-message.user{align-self:flex-end;background:#075c32}
+.chat-message.assistant{align-self:flex-start}
+.chat-form{display:flex;gap:8px;align-items:center}.chat-form input{flex:1;min-width:0;margin:0}.chat-form button{white-space:nowrap}
+@media(max-width:420px){nav button{font-size:10px;padding:12px 1px}}
 </style>
 </head>
 <body>
@@ -43,9 +49,14 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-ind
 </section>
 <section id="favView" style="display:none"><h2>⭐ Favoris</h2><div id="favorites"></div></section>
 <section id="historyView" style="display:none"><h2>📋 Historique</h2><div id="history"></div></section>
+<section id="aiView" style="display:none"><div class="card"><h2>🤖 Assistant TALBOSS</h2>
+<p class="small">Demande un ticket cote 25, 50 ou 100, avec un sport, ou les 10 scores exacts les plus probables.</p>
+<div id="aiMessages" class="chat-log" aria-live="polite"><div class="chat-message assistant">Bonjour ! Demande-moi un ticket par cote et sport, ou les meilleurs scores exacts des prochains matchs de foot.</div></div>
+<form id="aiForm" class="chat-form"><input id="aiInput" autocomplete="off" placeholder="Ex. ticket cote 25 NBA" aria-label="Message à l'assistant"><button type="submit">Envoyer</button></form>
+</div></section>
 </main>
 <div id="modal"><div class="card" id="modalContent"></div></div>
-<nav><button onclick="showView('home')">⚽ Matchs</button><button onclick="showView('fav')">⭐ Favoris</button><button onclick="showView('ticket')">🎟️ Ticket</button><button onclick="showView('history')">📋 Historique</button></nav>
+<nav><button onclick="showView('home')">⚽ Matchs</button><button onclick="showView('fav')">⭐ Favoris</button><button onclick="showView('ticket')">🎟️ Ticket</button><button onclick="showView('history')">📋 Historique</button><button onclick="showView('ai')">🤖 IA</button></nav>
 <script>
 const LEAGUES=[
 {id:"eng.1",name:"Premier League",sport:"soccer",icon:"⚽"},
@@ -57,7 +68,7 @@ const LEAGUES=[
 {id:"uefa.europa",name:"Europa League",sport:"soccer",icon:"🏆"},
 {id:"nba",name:"NBA",sport:"basketball",icon:"🏀"},
 {id:"nhl",name:"Hockey NHL",sport:"hockey",icon:"🏒"}];
-let allMatches=[],activeLeague="all",favorites=JSON.parse(localStorage.getItem("talbossFavs")||"[]");
+let allMatches=[],activeLeague="all",favorites=JSON.parse(localStorage.getItem("talbossFavs")||"[]"),aiTicketCopies=[];
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pct=p=>Math.round(p*100)+"%";
@@ -175,6 +186,7 @@ async function loadAll(){
  $("ticketView").style.display=v==="ticket"?"block":"none";
  $("favView").style.display=v==="fav"?"block":"none";
  $("historyView").style.display=v==="history"?"block":"none";
+ $("aiView").style.display=v==="ai"?"block":"none";
  if(v==="history")renderHistory();
  window.scrollTo(0,0);
 }
@@ -346,41 +358,131 @@ function ticketPool(){
    pool.push({type:"Premier buteur",label:"Premier à marquer : "+m.away.name,p:total*a.xa/(a.xh+a.xa),matchId:m.id});
   }
  });
- return pool.filter(x=>chosen.includes(x.type)&&x.p>=.16&&x.p<=.94)
+ return pool.filter(x=>chosen.includes(x.type))
   .map(x=>({...x,odds:Number(odd(x.p)),match:allMatches.find(m=>m.id===x.matchId)}))
-  .filter(x=>x.match);
+  .filter(x=>x.match&&Number.isFinite(x.p)&&x.p>.01&&x.p<.99);
+}
+function optimizeTicket(pool,target,maxPicks=12){
+ const grouped=new Map();
+ pool.forEach(selection=>{
+  if(!selection.matchId||!selection.match||!Number.isFinite(selection.p)||selection.p<=.01||selection.p>=.99)return;
+  const odds=Number(selection.odds)||Number(odd(selection.p));
+  if(!Number.isFinite(odds)||odds<=1)return;
+  if(!grouped.has(selection.matchId))grouped.set(selection.matchId,[]);
+  grouped.get(selection.matchId).push({...selection,odds,logOdds:Math.log(odds),logProbability:Math.log(selection.p)});
+ });
+ if(!grouped.size)return null;
+ const resolution=.01,logTarget=Math.log(target),logTolerance=Math.log(1.12),maxLogOdds=logTarget+Math.log(2);
+ let states=new Map([[0,{logOdds:0,logProbability:0,picks:[]}]]);
+ for(const selections of grouped.values()){
+  const next=new Map(states);
+  const retain=state=>{
+   const key=Math.round(state.logOdds/resolution),previous=next.get(key);
+   if(!previous||state.logProbability>previous.logProbability||
+      (state.logProbability===previous.logProbability&&Math.abs(state.logOdds-logTarget)<Math.abs(previous.logOdds-logTarget)))next.set(key,state);
+  };
+  for(const state of states.values()){
+   if(state.picks.length>=maxPicks)continue;
+   for(const selection of selections){
+    const logOdds=state.logOdds+selection.logOdds;
+    if(logOdds>maxLogOdds)continue;
+    retain({logOdds,logProbability:state.logProbability+selection.logProbability,picks:state.picks.concat(selection)});
+   }
+  }
+  states=next;
+ }
+ const candidates=[...states.values()].filter(state=>state.picks.length);
+ if(!candidates.length)return null;
+ const close=candidates.filter(state=>Math.abs(state.logOdds-logTarget)<=logTolerance);
+ const ranking=close.length
+  ?(a,b)=>b.logProbability-a.logProbability||Math.abs(a.logOdds-logTarget)-Math.abs(b.logOdds-logTarget)
+  :(a,b)=>Math.abs(a.logOdds-logTarget)-Math.abs(b.logOdds-logTarget)||b.logProbability-a.logProbability;
+ const best=(close.length?close:candidates).sort(ranking)[0],totalOdds=Math.exp(best.logOdds);
+ return{picks:best.picks,totalOdds,totalProb:Math.exp(best.logProbability),reached:close.length>0,target};
+}
+function precisePct(probability){return (probability*100).toFixed(2)+"%"}
+function ticketPlainText(result){
+ return result.picks.map((selection,index)=>(index+1)+". "+selection.match.home.name+" vs "+selection.match.away.name+
+  " — "+selection.label+" — cote "+selection.odds.toFixed(2)+" — "+precisePct(selection.p)).join("\n")+
+  "\nCote totale : "+result.totalOdds.toFixed(2)+"\nProbabilité totale : "+precisePct(result.totalProb);
+}
+function ticketHtml(result,copyIndex){
+ return '<div class="card"><h3>'+(result.reached?"✅ Cote cible approchée":"⚠️ Cote cible non atteignable avec les matchs disponibles")+"</h3>"+
+ result.picks.map((selection,index)=>'<div class="pick" style="margin:8px 0"><b>'+(index+1)+". "+esc(selection.match.home.name)+" vs "+esc(selection.match.away.name)+"</b><br>"+
+ esc(selection.match.league)+" • "+fmtDate(selection.match.date)+"<br>"+esc(selection.type)+" : "+esc(selection.label)+
+ "<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+"</div>").join("")+
+ '<div class="meta"><b>Cote totale : '+result.totalOdds.toFixed(2)+"</b><br>Probabilité totale : "+precisePct(result.totalProb)+
+ (result.reached?"":"<br>La combinaison la plus proche disponible est affichée.")+"</div>"+
+ '<button type="button" onclick="copyAiTicket('+copyIndex+')" style="width:100%;margin-top:10px">📋 Copier le ticket</button></div>';
 }
 function generateTicket(){
  const target=Math.max(1.1,Number($("target").value)||10);
  const maxPicks=Math.max(1,Math.min(12,Number($("maxPicks").value)||6));
  const pool=ticketPool();
- if(!pool.length){$("ticketResult").innerHTML='<div class="card err">Aucune sélection disponible. Coche au moins un marché.</div>';return}
- let best=null;
- for(let trial=0;trial<5000;trial++){
-  const shuffled=pool.slice().sort(()=>Math.random()-.5)
-   .sort((a,b)=>(b.p+Math.random()*.35)-(a.p+Math.random()*.35));
-  const picks=[],used=new Set();
-  let totalOdds=1,totalProb=1;
-  for(const pick of shuffled){
-   if(picks.length>=maxPicks||totalOdds>=target)break;
-   if(used.has(pick.matchId))continue;
-   if(totalOdds*pick.odds>target*2.2&&picks.length)continue;
-   picks.push(pick);used.add(pick.matchId);
-   totalOdds*=pick.odds;totalProb*=pick.p;
-  }
-  if(!picks.length)continue;
-  const reached=totalOdds>=target;
-  const score=reached?totalProb:totalProb*(totalOdds/target)*.5;
-  if(!best||score>best.score)best={picks,totalOdds,totalProb,score,reached};
+ if(!pool.length){$("ticketResult").innerHTML='<div class="card err">Aucune sélection disponible pour les marchés cochés et les matchs chargés.</div>';return}
+ const result=optimizeTicket(pool,target,maxPicks);
+ if(!result){$("ticketResult").innerHTML='<div class="card err">Impossible de composer un ticket avec ces marchés. Vérifie les matchs et marchés disponibles.</div>';return}
+ const copyIndex=aiTicketCopies.push(ticketPlainText(result))-1;
+ $("ticketResult").innerHTML=ticketHtml(result,copyIndex);
+}
+async function copyAiTicket(index){
+ const text=aiTicketCopies[index];
+ if(!text)return;
+ try{await navigator.clipboard.writeText(text);alert("Ticket copié ✅")}
+ catch(error){prompt("Copie le ticket :",text)}
+}
+function normalizeFrench(text){
+ return text.toLocaleLowerCase("fr-FR").normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+}
+function requestedSport(text){
+ if(/\b(nba|basket|basketball)\b/.test(text))return"basketball";
+ if(/\b(nhl|hockey)\b/.test(text))return"hockey";
+ if(/\b(foot|football|soccer)\b/.test(text))return"soccer";
+ return null;
+}
+function nextSoccerExactScores(){
+ return allMatches.filter(match=>match.sport==="soccer"&&!match.completed&&new Date(match.date)>new Date())
+  .flatMap(match=>match.analysis.markets.filter(market=>market.type==="Score exact").map(market=>({...market,match,odds:Number(odd(market.p))})))
+  .sort((a,b)=>b.p-a.p).slice(0,10);
+}
+function appendAiMessage(type,html){
+ const node=document.createElement("div");
+ node.className="chat-message "+type;node.innerHTML=html;
+ $("aiMessages").appendChild(node);$("aiMessages").scrollTop=$("aiMessages").scrollHeight;
+}
+function handleAiMessage(input){
+ const normalized=normalizeFrench(input),sport=requestedSport(normalized);
+ appendAiMessage("user",esc(input));
+ if(/\bscores?\s+exacts?\b/.test(normalized)){
+  const scores=nextSoccerExactScores();
+  if(!scores.length){appendAiMessage("assistant","Je n’ai pas de prochains matchs de football avec des scores exacts disponibles parmi les matchs chargés.");return}
+  const html="<b>10 scores exacts de football les plus probables</b><br>"+scores.map((selection,index)=>
+   (index+1)+". "+esc(selection.match.home.name)+" – "+esc(selection.match.away.name)+" : <b>"+esc(selection.label.replace(/^Score exact\s*/,""))+
+   "</b> • "+precisePct(selection.p)+" • cote estimée "+selection.odds.toFixed(2)).join("<br>");
+  appendAiMessage("assistant",html+"<br><small>Cotes et probabilités estimées.</small>");return;
  }
- if(!best){$("ticketResult").innerHTML='<div class="card err">Impossible de générer un ticket avec ces réglages.</div>';return}
- $("ticketResult").innerHTML='<div class="card"><h3>'+(best.reached?"✅ Cote cible atteinte":"⚠️ Cote la plus proche possible")+"</h3>"+
- best.picks.map((x,i)=>'<div class="pick" style="margin:8px 0"><b>'+(i+1)+". "+esc(x.match.home.name)+" vs "+esc(x.match.away.name)+"</b><br>"+
- esc(x.match.league)+" • "+fmtDate(x.match.date)+"<br>"+esc(x.type)+" : "+esc(x.label)+"<br>"+pct(x.p)+" • cote "+x.odds.toFixed(2)+"</div>").join("")+
- '<div class="meta"><b>Cote totale : '+best.totalOdds.toFixed(2)+"</b><br>Probabilité estimée du ticket : "+pct(best.totalProb)+
- "<br>Exemple : 1000 FCFA → "+Math.round(1000*best.totalOdds)+" FCFA</div></div>";
+ const targetMatch=normalized.match(/\bcote\s*(?:visee\s*)?(?:[:=]\s*)?(\d+(?:[.,]\d+)?)/);
+ const isTicket=/\b(ticket|pari|cote)\b/.test(normalized);
+ if(!isTicket){appendAiMessage("assistant","Je peux composer un ticket : indique une cote, par exemple « ticket cote 25 NBA », ou demande « scores exacts ».");return}
+ const target=targetMatch?Number(targetMatch[1].replace(",",".")):10;
+ if(!Number.isFinite(target)||target<1.1){appendAiMessage("assistant","Indique une cote visée d’au moins 1,10, par exemple « ticket cote 25 ».");return}
+ const pool=allMatches.filter(match=>!sport||match.sport===sport)
+  .flatMap(match=>match.analysis.markets.map(market=>({...market,match,odds:Number(odd(market.p))})));
+ if(!pool.length){appendAiMessage("assistant","Aucun marché chargé"+(sport?" pour ce sport.":" pour le moment."));return}
+ const result=optimizeTicket(pool,target,12);
+ if(!result){appendAiMessage("assistant","Impossible de composer un ticket avec les marchés chargés. Essaie une cote plus basse ou charge d’autres matchs.");return}
+ const copyIndex=aiTicketCopies.push(ticketPlainText(result))-1;
+ appendAiMessage("assistant",ticketHtml(result,copyIndex)+"<small>Ticket indicatif : probabilités et cotes estimées.</small>");
+}
+function sendAiMessage(event){
+ event.preventDefault();
+ const input=$("aiInput").value.trim();
+ if(!input)return;
+ $("aiInput").value="";
+ handleAiMessage(input);
 }
 $("search").addEventListener("input",renderMatches);
+$("aiForm").addEventListener("submit",sendAiMessage);
 loadAll();
 </script>
 </body>
