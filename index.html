@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TALBOSS ÉNIGME ULTRA 27</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#07130d;color:#fff;font-family:Arial,sans-serif;padding-bottom:78px}
+*{box-sizing:border-box}body{margin:0;background:#07130d;color:#fff;font-family:Arial,sans-serif;padding-bottom:calc(82px + env(safe-area-inset-bottom))}
 header{position:sticky;top:0;z-index:5;background:#0b2015;padding:14px;border-bottom:2px solid #00c853}
 h1{margin:0;font-size:21px;color:#00e676}header p{margin:4px 0 0;color:#b9f6ca;font-size:13px}
 main{padding:12px;max-width:760px;margin:auto}
@@ -19,7 +19,7 @@ button.alt{background:#173d27;color:#fff}
 .bar{display:flex;height:12px;overflow:hidden;border-radius:8px;margin:10px 0}.bar i{display:block}.h{background:#00e676}.d{background:#ffd600}.a{background:#40c4ff}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pick{background:#14301f;border-radius:10px;padding:10px}.pick b{color:#69f0ae}
 label{display:block;margin:7px 0}.check{display:inline-block;background:#14301f;padding:8px 10px;border-radius:20px;margin:4px}.check input{width:auto}
-nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-index:6;border-top:1px solid #1b5e20}nav button{flex:1;background:none;color:#fff;border-radius:0;padding:13px 4px}
+nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-index:6;border-top:1px solid #1b5e20;padding-bottom:env(safe-area-inset-bottom)}nav button{flex:1;min-width:0;background:none;color:#fff;border-radius:0;padding:13px 2px;font-size:13px}
 #modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:9;overflow:auto;padding:14px}#modal .card{max-width:720px;margin:20px auto}
 .small{font-size:13px;color:#c8e6c9;line-height:1.55}.err{color:#ff8a80}
 </style>
@@ -42,9 +42,10 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-ind
 <div id="ticketResult"></div></div>
 </section>
 <section id="favView" style="display:none"><h2>⭐ Favoris</h2><div id="favorites"></div></section>
+<section id="historyView" style="display:none"><h2>📋 Historique</h2><div id="history"></div></section>
 </main>
 <div id="modal"><div class="card" id="modalContent"></div></div>
-<nav><button onclick="showView('home')">🏠 Accueil</button><button onclick="showView('ticket')">🎟️ Ticket</button><button onclick="showView('fav')">⭐ Favoris</button></nav>
+<nav><button onclick="showView('home')">⚽ Matchs</button><button onclick="showView('fav')">⭐ Favoris</button><button onclick="showView('ticket')">🎟️ Ticket</button><button onclick="showView('history')">📋 Historique</button></nav>
 <script>
 const LEAGUES=[
 {id:"eng.1",name:"Premier League",sport:"soccer",icon:"⚽"},
@@ -152,6 +153,9 @@ async function fetchLeague(l){
   if(!home?.team?.id||!away?.team?.id||!home.team.displayName||!away.team.displayName)return null;
   const rec=x=>x.records&&x.records[0]&&x.records[0].summary;
   const m={id:String(ev.id),leagueId:l.id,league:l.name,sport:l.sport,icon:l.icon,date:ev.date,
+   completed:Boolean(ev.status?.type?.completed||c.status?.type?.completed),
+   homeScore:home.score?.displayValue??home.score?.value??home.score,
+   awayScore:away.score?.displayValue??away.score?.value??away.score,
    venue:c.venue&&c.venue.fullName,
    home:{id:String(home.team.id),name:home.team.displayName,record:rec(home)},
    away:{id:String(away.team.id),name:away.team.displayName,record:rec(away)}};
@@ -165,11 +169,13 @@ async function loadAll(){
  allMatches=results.filter(r=>r.status==="fulfilled").flatMap(r=>r.value)
   .sort((a,b)=>new Date(a.date)-new Date(b.date));
  $("status").textContent=allMatches.length+" matchs chargés";
- renderMatches();renderFavorites();
+ renderMatches();renderFavorites();renderHistory();
    }function showView(v){
  $("homeView").style.display=v==="home"?"block":"none";
  $("ticketView").style.display=v==="ticket"?"block":"none";
  $("favView").style.display=v==="fav"?"block":"none";
+ $("historyView").style.display=v==="history"?"block":"none";
+ if(v==="history")renderHistory();
  window.scrollTo(0,0);
 }
 function renderTabs(){
@@ -206,7 +212,12 @@ function toggleFav(id){
 function renderFavorites(){
  const list=allMatches.filter(m=>favorites.includes(m.id));
  $("favorites").innerHTML=list.length?list.map(matchCard).join(""):'<div class="card">Aucun favori pour le moment.</div>';
-  }function scoreOf(x){return Number(x&&typeof x.score==="object"?(x.score.value??x.score.displayValue):x?.score)}
+}
+function scoreOf(x){return Number(x&&typeof x.score==="object"?(x.score.value??x.score.displayValue):x?.score)}
+function renderHistory(){
+ const list=allMatches.filter(m=>m.completed).sort((a,b)=>new Date(b.date)-new Date(a.date));
+ $("history").innerHTML=list.length?list.map(m=>'<div class="card"><div class="league">'+m.icon+" "+esc(m.league)+" • "+fmtDate(m.date)+'</div><div class="teams">'+esc(m.home.name)+" "+esc(m.homeScore??"—")+" – "+esc(m.awayScore??"—")+" "+esc(m.away.name)+"</div></div>").join(""):'<div class="card">Aucun match terminé dans la période chargée.</div>';
+}
 function formHtml(events,teamId){
  const games=(events||[]).map(ev=>{
   const cs=ev.competitions?.[0]?.competitors||[];
@@ -231,24 +242,48 @@ function h2hHtml(j,m){
  }).filter(Boolean).slice(0,5);
  return games.length?'<div class="small">'+games.map(esc).join("<br>")+"</div>":'<div class="small">Aucun face-à-face récent trouvé.</div>';
 }
+function rosterPlayers(data){
+ const groups=Array.isArray(data?.athletes)?data.athletes:[];
+ return groups.flatMap(group=>Array.isArray(group.items)?group.items:Array.isArray(group.athletes)?group.athletes:[group])
+  .map(item=>({
+   athlete:item.athlete||item,
+   position:item.position||item.athlete?.position,
+   statistics:item.statistics||item.stats||item.athlete?.statistics||item.athlete?.stats,
+   starter:item.starter?1:0
+  })).filter(item=>item.athlete?.displayName||item.athlete?.fullName);
+}
+function rosterGoals(player){
+ const stats=player.statistics,entries=Array.isArray(stats)?stats:Object.entries(stats||{}).map(([name,value])=>({name,value}));
+ const goals=entries.find(stat=>/^(goals|total.?goals|g)$/i.test(stat.name||stat.abbreviation||""));
+ const value=Number(typeof goals==="object"?(goals.value??goals.displayValue):goals);
+ return Number.isFinite(value)?value:null;
+}
+async function fetchRoster(m,team){
+ const url="https://site.api.espn.com/apis/site/v2/sports/soccer/"+m.leagueId+"/teams/"+team.id+"/roster";
+ const response=await fetch(url);
+ if(!response.ok)throw new Error("HTTP "+response.status);
+ const data=await response.json();
+ return{team:{id:team.id},roster:rosterPlayers(data)};
+}
 function scorersHtml(j,m){
- const rosters=j.rosters||[];
+ const rosters=Array.isArray(j.rosters)?j.rosters:[];
  m.scorerMarkets=[];
  const blocks=rosters.map((r,idx)=>{
   const team=idx===0?m.home:m.away;
   const players=(r.roster||[]).map(x=>({
    name:x.athlete?.displayName||x.athlete?.fullName||"",
    pos:x.position?.abbreviation||x.athlete?.position?.abbreviation||"",
-   starter:x.starter?1:0
+   starter:x.starter?1:0,
+   goals:rosterGoals(x)
   })).filter(x=>x.name);
-  const attack=players.filter(x=>/^(F|ST|CF|LW|RW|AM|C|G|SF|PF)$/.test(x.pos));
-  const chosen=(attack.length?attack:players).sort((a,b)=>b.starter-a.starter).slice(0,4);
+  const attack=players.filter(x=>m.sport==="soccer"?/^(F|FW|ST|CF|LW|RW|M|MF|AM|CM|DM|LM|RM|CAM|CDM)$/i.test(x.pos):/^(F|ST|CF|LW|RW|AM|C|G|SF|PF)$/.test(x.pos));
+  const chosen=(attack.length?attack:players).sort((a,b)=>(b.goals??-1)-(a.goals??-1)||b.starter-a.starter).slice(0,4);
   const base=m.sport==="basketball"?.72:m.sport==="hockey"?.34:.36;
   const lines=chosen.map((p,i)=>{
    const prob=Math.max(.06,base-i*.07);
    const label=(m.sport==="basketball"?"Marque 15+ points : ":"Buteur à tout moment : ")+p.name+" ("+team.name+")";
    m.scorerMarkets.push({type:"Buteur",label,p:prob,matchId:m.id});
-   return esc(p.name)+(p.pos?" ("+esc(p.pos)+")":"")+" : "+pct(prob)+" • cote "+odd(prob);
+   return esc(p.name)+(p.pos?" ("+esc(p.pos)+")":"")+(p.goals==null?"":" • buts : "+p.goals)+" : "+pct(prob)+" • cote "+odd(prob);
   });
   return "<b>"+esc(team.name)+"</b><br>"+(lines.length?lines.join("<br>"):"Joueurs indisponibles.");
  });
@@ -279,9 +314,18 @@ function scorersHtml(j,m){
  const base="https://site.api.espn.com/apis/site/v2/sports/"+m.sport+"/"+m.leagueId;
  fetch(base+"/teams/"+m.home.id+"/schedule").then(r=>r.json()).then(j=>{$("formHome").innerHTML=formHtml(j.events,m.home.id)}).catch(()=>{$("formHome").textContent="Forme indisponible."});
  fetch(base+"/teams/"+m.away.id+"/schedule").then(r=>r.json()).then(j=>{$("formAway").innerHTML=formHtml(j.events,m.away.id)}).catch(()=>{$("formAway").textContent="Forme indisponible."});
- fetch(base+"/summary?event="+m.id).then(r=>r.json()).then(j=>{
+ fetch(base+"/summary?event="+m.id).then(r=>r.json()).then(async j=>{
   $("h2h").innerHTML=h2hHtml(j,m);
-  $("scorers").innerHTML=scorersHtml(j,m);
+  if(Array.isArray(j.rosters)&&j.rosters.some(r=>Array.isArray(r.roster)&&r.roster.length)){
+   $("scorers").innerHTML=scorersHtml(j,m);
+  }else if(m.sport==="soccer"){
+   const results=await Promise.allSettled([fetchRoster(m,m.home),fetchRoster(m,m.away)]);
+   const rosters=results.filter(r=>r.status==="fulfilled").map(r=>r.value);
+   $("scorers").innerHTML=scorersHtml({rosters},m);
+   if(!rosters.some(r=>r.roster.length))$("scorers").textContent="Effectif indisponible pour ce match.";
+  }else{
+   $("scorers").innerHTML=scorersHtml(j,m);
+  }
  }).catch(()=>{$("h2h").textContent="Face-à-face indisponible.";$("scorers").textContent="Buteurs indisponibles."});
 }
 function closeModal(){$("modal").style.display="none"}
