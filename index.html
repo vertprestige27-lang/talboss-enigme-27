@@ -569,6 +569,36 @@ function toggleFav(id){
   localStorage.setItem("t27favs",JSON.stringify(favs));closeModal();render();
 }
 function closeModal(){document.getElementById("modal").classList.add("hidden")}
-loadAll();
+function scoreValue(score){
+  if(score==null)return NaN;
+  if(typeof score==="object")return Number(score.value??score.displayValue);
+  return Number(score);
+}
+function completedTeamGame(event,teamId){
+  const competitors=gameCompetitors(event);
+  const team=competitors.find(item=>String(item.team?.id||item.id||"")===String(teamId));
+  const opponent=competitors.find(item=>item!==team);
+  const date=Date.parse(event.date||event.competitions?.[0]?.date||"");
+  const state=event.status?.type?.state||event.competitions?.[0]?.status?.type?.state;
+  const teamScore=scoreValue(team?.score),opponentScore=scoreValue(opponent?.score);
+  if(!team||!opponent||!Number.isFinite(date)||date>Date.now()||(state&&state!=="post")||!Number.isFinite(teamScore)||!Number.isFinite(opponentScore))return null;
+  const home=competitors.find(item=>item.homeAway==="home");
+  const away=competitors.find(item=>item.homeAway==="away");
+  return{date,teamScore,opponentScore,opponentName:opponent.team?.displayName||opponent.team?.name||"Adversaire",homeName:home?.team?.displayName||home?.team?.name||"Domicile",awayName:away?.team?.displayName||away?.team?.name||"Extérieur",homeScore:scoreValue(home?.score),awayScore:scoreValue(away?.score),result:teamScore>opponentScore?"V":teamScore===opponentScore?"N":"D"};
+}
+function parseHeadToHead(json,match){
+  const expected=new Set([String(match.home.id),String(match.away.id)]);
+  return headToHeadEvents(json.headToHeadGames).map(event=>{
+    const competitors=gameCompetitors(event);
+    const home=competitors.find(item=>item.homeAway==="home")||competitors.find(item=>String(item.team?.id||item.id||"")===String(match.home.id));
+    const away=competitors.find(item=>item.homeAway==="away")||competitors.find(item=>String(item.team?.id||item.id||"")===String(match.away.id));
+    const ids=new Set(competitors.map(item=>String(item.team?.id||item.id||"")));
+    const date=Date.parse(event.date||event.competitions?.[0]?.date||"");
+    const homeScore=scoreValue(home?.score),awayScore=scoreValue(away?.score);
+    const state=event.status?.type?.state||event.competitions?.[0]?.status?.type?.state;
+    if(expected.size!==2||![...expected].every(id=>ids.has(id))||!home||!away||!Number.isFinite(date)||date>Date.now()||(state&&state!=="post")||!Number.isFinite(homeScore)||!Number.isFinite(awayScore))return null;
+    return{date,homeScore,awayScore,homeId:String(home.team?.id||home.id||""),awayId:String(away.team?.id||away.id||""),homeName:home.team?.displayName||home.team?.name||match.home.name,awayName:away.team?.displayName||away.team?.name||match.away.name};
+  }).filter(Boolean).sort((a,b)=>b.date-a.date).slice(0,5);
+}loadAll();
 </script>
 </body></html>
