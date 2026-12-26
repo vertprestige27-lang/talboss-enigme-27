@@ -42,7 +42,7 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-ind
 <section id="ticketView" style="display:none">
 <div class="card"><h2>🎟️ Générateur de ticket</h2>
 <label>Cote totale visée</label><input id="target" type="number" value="10" min="1.1" step="0.5">
-<label>Nombre maximum de sélections</label><input id="maxPicks" type="number" value="6" min="1" max="12">
+<label>Nombre maximum de sélections</label><input id="maxPicks" type="number" value="14" min="1" max="14">
 <div id="marketChecks"></div>
 <button onclick="generateTicket()" style="width:100%">Générer mon ticket</button>
 <div id="ticketResult"></div></div>
@@ -362,33 +362,49 @@ function ticketPool(){
  });
  return pool.filter(x=>chosen.includes(x.type))
   .map(x=>({...x,odds:Number(odd(x.p)),match:allMatches.find(m=>m.id===x.matchId)}))
-  .filter(x=>x.match&&Number.isFinite(x.p)&&x.p>.01&&x.p<.99);
+  .filter(x=>x.match&&Number.isFinite(x.p)&&x.p>=AI_MIN_PICK_PROBABILITY&&x.p<=AI_MAX_PICK_PROBABILITY&&x.odds<=AI_MAX_PICK_ODDS);
 }
 function selectionKey(selection){return selection.matchId+"|"+selection.type+"|"+selection.label}
-function optimizeTicket(pool,target,maxPicks=12,options={}){
+function optimizeTicket(pool,target,maxPicks=14,options={}){
  const excludedKeys=new Set(options.excludedKeys||[]),requiredPicks=options.requiredPicks||[];
+ const tiers=[
+  selection=>selection.p>=.68&&selection.p<=.88,
+  selection=>selection.p>=.65&&selection.p<=.92,
+  selection=>selection.p>=.55&&selection.p<=.92
+ ];
+ let fallback=null;
+ for(let index=0;index<tiers.length;index++){
+  const tier=tiers[index];
+  const result=optimizeTicketAtTier(pool,target,Math.min(14,maxPicks),options,excludedKeys,requiredPicks,tier);
+  if(result?.reached)return result;
+  if(index===tiers.length-1&&result)fallback=result;
+ }
+ return fallback;
+}
+function optimizeTicketAtTier(pool,target,maxPicks,options,excludedKeys,requiredPicks,tierFilter){
  const grouped=new Map();
  pool.forEach(selection=>{
-  if(!selection.matchId||!selection.match||!Number.isFinite(selection.p)||selection.p<=.01||selection.p>=.99)return;
-  if(excludedKeys.has(selectionKey(selection)))return;
+  if(!selection.matchId||!selection.match||!Number.isFinite(selection.p)||selection.p<AI_MIN_PICK_PROBABILITY||selection.p>AI_MAX_PICK_PROBABILITY)return;
+  if(!tierFilter(selection)||excludedKeys.has(selectionKey(selection)))return;
   const odds=Number(selection.odds)||Number(odd(selection.p));
-  if(!Number.isFinite(odds)||odds<=1)return;
+  if(!Number.isFinite(odds)||odds<=1||odds>AI_MAX_PICK_ODDS)return;
   if(!grouped.has(selection.matchId))grouped.set(selection.matchId,[]);
   grouped.get(selection.matchId).push({...selection,odds,logOdds:Math.log(odds),logProbability:Math.log(selection.p)});
  });
  const requiredMatchIds=new Set();
  let initial={logOdds:0,logProbability:0,picks:[]};
  for(const pick of requiredPicks){
-  if(!pick.matchId||requiredMatchIds.has(pick.matchId)||!Number.isFinite(pick.p)||pick.p<=.01||pick.p>=.99)return null;
+  if(!pick.matchId||requiredMatchIds.has(pick.matchId)||!Number.isFinite(pick.p)||pick.p<AI_MIN_PICK_PROBABILITY||pick.p>AI_MAX_PICK_PROBABILITY)return null;
   const odds=Number(pick.odds)||Number(odd(pick.p));
-  if(!Number.isFinite(odds)||odds<=1)return null;
+  if(!Number.isFinite(odds)||odds<=1||odds>AI_MAX_PICK_ODDS)return null;
   requiredMatchIds.add(pick.matchId);
   initial.logOdds+=Math.log(odds);initial.logProbability+=Math.log(pick.p);
   initial.picks.push({...pick,odds,logOdds:Math.log(odds),logProbability:Math.log(pick.p)});
  }
  for(const matchId of requiredMatchIds)grouped.delete(matchId);
  if(!grouped.size&&!initial.picks.length)return null;
- const resolution=.01,logTarget=Math.log(target),logTolerance=Math.log(1.12),maxLogOdds=logTarget+Math.log(2);
+ for(const selections of grouped.values())selections.sort((a,b)=>b.p-a.p);
+ const resolution=.005,logTarget=Math.log(target),logTolerance=Math.log(1.12),maxLogOdds=logTarget+Math.log(2);
  let states=new Map([[initial.picks.length+":"+Math.round(initial.logOdds/resolution),initial]]);
  for(const selections of grouped.values()){
   const next=new Map(states);
@@ -409,11 +425,14 @@ function optimizeTicket(pool,target,maxPicks=12,options={}){
  }
  const candidates=[...states.values()].filter(state=>state.picks.length>=Math.max(1,options.minPicks||1));
  if(!candidates.length)return null;
- const close=candidates.filter(state=>Math.abs(state.logOdds-logTarget)<=logTolerance);
- const ranking=close.length
-  ?(a,b)=>b.logProbability-a.logProbability||Math.abs(a.logOdds-logTarget)-Math.abs(b.logOdds-logTarget)
-  :(a,b)=>Math.abs(a.logOdds-logTarget)-Math.abs(b.logOdds-logTarget)||b.logProbability-a.logProbability;
- const best=(close.length?close:candidates).sort(ranking)[0],totalOdds=Math.exp(best.logOdds);
+ const close=candidates.filter(state=>{
+  const odds=Math.exp(state.logOdds);
+  return odds>=target/1.12&&odds<=target*1.12;
+ });
+ const poolForRanking=close.length?close:candidates;
+ const best=poolForRanking.sort((a,b)=>b.logProbability-a.logProbability||
+  Math.abs(a.logOdds-logTarget)-Math.abs(b.logOdds-logTarget))[0];
+ const totalOdds=Math.exp(best.logOdds);
  return{picks:best.picks,totalOdds,totalProb:Math.exp(best.logProbability),reached:close.length>0,target};
 }
 function precisePct(probability){return (probability*100).toFixed(2)+"%"}
@@ -461,7 +480,7 @@ function ticketHtml(result,copyIndex,saferResult=null,saferCopyIndex=null){
 }
 function generateTicket(){
  const target=Math.max(1.1,Number($("target").value)||10);
- const maxPicks=Math.max(1,Math.min(12,Number($("maxPicks").value)||6));
+ const maxPicks=Math.max(1,Math.min(14,Number($("maxPicks").value)||14));
  const pool=ticketPool();
  if(!pool.length){$("ticketResult").innerHTML='<div class="card err">Aucune sélection disponible pour les marchés cochés et les matchs chargés.</div>';return}
  const result=optimizeTicket(pool,target,maxPicks);
@@ -535,7 +554,7 @@ function findSaferTicket(pool,target,previousOdds,previousProbability){
  let saferTarget=target;
  for(let attempt=0;attempt<8;attempt++){
   saferTarget=Math.max(1.1,saferTarget);
-  const candidate=optimizeTicket(pool,saferTarget,12);
+  const candidate=optimizeTicket(pool,saferTarget,14);
   if(candidate&&candidate.totalOdds<previousOdds&&candidate.totalProb>previousProbability)return{result:candidate,target:saferTarget};
   if(saferTarget===1.1)break;
   saferTarget=Math.max(1.1,saferTarget*.65);
@@ -558,7 +577,7 @@ function alternateTicket(changeSelection=false){
   askForCote();return;
  }
  const pool=ticketCandidates(sport);
- const result=optimizeTicket(pool,target,12,{excludedKeys,requiredPicks,minPicks:requiredPicks.length+1});
+ const result=optimizeTicket(pool,target,14,{excludedKeys,requiredPicks,minPicks:requiredPicks.length+1});
  if(changeSelection&&(!result||result.picks.length<=requiredPicks.length)){
   appendAiMessage("assistant","Je n’ai pas trouvé de marché de remplacement pour ce match ; les autres sélections restent inchangées.");
   return;
@@ -627,7 +646,7 @@ function handleAiMessage(input){
  if(!Number.isFinite(target)||target<1.1){appendAiMessage("assistant","Indique une cote visée d’au moins 1,10, par exemple « ticket cote 25 ».");return}
  const pool=ticketCandidates(aiConversation.sport);
  if(!pool.length){appendAiMessage("assistant","Aucun marché chargé"+(sport?" pour ce sport.":" pour le moment."));return}
- const result=optimizeTicket(pool,target,12);
+ const result=optimizeTicket(pool,target,14);
  if(!result){appendAiMessage("assistant","Je ne trouve pas de combinaison jouable avec les matchs chargés. Essaie une cote plus basse.");return}
  chatTicket(result);
 }
