@@ -138,15 +138,17 @@ function datesParam(){
 }
 async function fetchLeague(l){
  const url="https://site.api.espn.com/apis/site/v2/sports/"+l.sport+"/"+l.id+"/scoreboard?dates="+datesParam()+"&limit=100";
- const r=await fetch(url);
- if(!r.ok)throw new Error(l.name);
- const j=await r.json();
- return(j.events||[]).map(ev=>{
-  const c=ev.competitions&&ev.competitions[0];
-  if(!c)return null;
-  const home=c.competitors.find(x=>x.homeAway==="home")||c.competitors[0];
-  const away=c.competitors.find(x=>x.homeAway==="away")||c.competitors[1];
-  if(!home||!away)return null;
+ let r;
+ try{r=await fetch(url)}catch(error){throw new Error(error.name+": "+error.message+" ("+url+")")}
+ if(!r.ok)throw new Error("HTTP "+r.status+" "+r.statusText+" ("+url+")");
+ let j;
+ try{j=await r.json()}catch(error){throw new Error("JSON invalide : "+error.message+" ("+url+")")}
+ return(Array.isArray(j.events)?j.events:[]).map(ev=>{
+  const c=ev?.competitions?.[0],competitors=c?.competitors;
+  if(!Array.isArray(competitors))return null;
+  const home=competitors.find(x=>x.homeAway==="home")||competitors[0];
+  const away=competitors.find(x=>x.homeAway==="away")||competitors[1];
+  if(!home?.team?.id||!away?.team?.id||!home.team.displayName||!away.team.displayName)return null;
   const rec=x=>x.records&&x.records[0]&&x.records[0].summary;
   const m={id:String(ev.id),leagueId:l.id,league:l.name,sport:l.sport,icon:l.icon,date:ev.date,
    venue:c.venue&&c.venue.fullName,
@@ -161,8 +163,8 @@ async function loadAll(){
  const results=await Promise.allSettled(LEAGUES.map(fetchLeague));
  allMatches=results.filter(r=>r.status==="fulfilled").flatMap(r=>r.value)
   .sort((a,b)=>new Date(a.date)-new Date(b.date));
- const failed=results.filter(r=>r.status==="rejected").length;
- $("status").textContent=allMatches.length+" matchs chargés"+(failed?" • "+failed+" ligue(s) indisponible(s)":"");
+ const failures=results.flatMap((r,i)=>r.status==="rejected"?[LEAGUES[i].name+": "+r.reason.message]:[]);
+ $("status").textContent=allMatches.length+" matchs chargés"+(failures.length?" • "+failures.length+" ligue(s) indisponible(s) : "+failures.join(" | "):"");
  renderMatches();renderFavorites();
    }function showView(v){
  $("homeView").style.display=v==="home"?"block":"none";
