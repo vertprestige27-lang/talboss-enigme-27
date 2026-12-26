@@ -70,6 +70,7 @@ const LEAGUES=[
 {id:"nhl",name:"Hockey NHL",sport:"hockey",icon:"🏒"}];
 let allMatches=[],activeLeague="all",favorites=JSON.parse(localStorage.getItem("talbossFavs")||"[]"),aiTicketCopies=[];
 let aiConversation={target:null,sport:null,lastTicket:null,previousTickets:[]};
+const AI_MIN_PICK_PROBABILITY=.55,AI_MAX_PICK_PROBABILITY=.92,AI_MAX_PICK_ODDS=3;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pct=p=>Math.round(p*100)+"%";
@@ -416,6 +417,12 @@ function optimizeTicket(pool,target,maxPicks=12,options={}){
  return{picks:best.picks,totalOdds,totalProb:Math.exp(best.logProbability),reached:close.length>0,target};
 }
 function precisePct(probability){return (probability*100).toFixed(2)+"%"}
+function riskLevel(probability){
+ if(probability>=.5)return"faible";
+ if(probability>=.2)return"modéré";
+ if(probability>=.05)return"élevé";
+ return"très élevé";
+}
 function explainTicket(result){
  const types=[...new Set(result.picks.map(selection=>selection.type.toLocaleLowerCase("fr-FR")))];
  const sports=[...new Set(result.picks.map(selection=>selection.match.sport))];
@@ -428,21 +435,29 @@ function explainTicket(result){
   ?"pour approcher la cote "+result.target+"."
   :"la combinaison disponible la plus proche de la cote "+result.target+" est à "+result.totalOdds.toFixed(2)+".";
  return "J’ai retenu "+result.picks.length+" sélection"+(result.picks.length===1?"":"s")+variety+sportMix+" et privilégié la probabilité totale tout en respectant un pari par match "+target+
-  " Le risque principal est "+riskiest.match.home.name+" – "+riskiest.match.away.name+" (« "+riskiest.label+" »), estimé à "+precisePct(riskiest.p)+" ; ces probabilités restent indicatives.";
+  " Niveau de risque global : "+riskLevel(result.totalProb)+". Le risque principal est "+riskiest.match.home.name+" – "+riskiest.match.away.name+" (« "+riskiest.label+" »), estimé à "+precisePct(riskiest.p)+" ; ces probabilités restent indicatives.";
 }
 function ticketPlainText(result){
  return result.picks.map((selection,index)=>(index+1)+". "+selection.match.home.name+" vs "+selection.match.away.name+
   " — "+selection.label+" — cote "+selection.odds.toFixed(2)+" — "+precisePct(selection.p)).join("\n")+
   "\nCote totale : "+result.totalOdds.toFixed(2)+"\nProbabilité totale : "+precisePct(result.totalProb)+"\n"+(result.explanation||explainTicket(result));
 }
-function ticketHtml(result,copyIndex){
+function ticketHtml(result,copyIndex,saferResult=null,saferCopyIndex=null){
  return '<div class="card"><h3>'+(result.reached?"✅ Cote cible approchée":"⚠️ Cote cible non atteignable avec les matchs disponibles")+"</h3>"+
  result.picks.map((selection,index)=>'<div class="pick" style="margin:8px 0"><b>'+(index+1)+". "+esc(selection.match.home.name)+" vs "+esc(selection.match.away.name)+"</b><br>"+
  esc(selection.match.league)+" • "+fmtDate(selection.match.date)+"<br>"+esc(selection.type)+" : "+esc(selection.label)+
  "<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+"</div>").join("")+
- '<div class="meta"><b>Cote totale : '+result.totalOdds.toFixed(2)+"</b><br>Probabilité totale : "+precisePct(result.totalProb)+
+ '<div class="meta"><b>Cote totale : '+result.totalOdds.toFixed(2)+"</b><br>Probabilité totale : "+precisePct(result.totalProb)+"<br>Niveau de risque : <b>"+riskLevel(result.totalProb)+"</b>"+
  (result.reached?"":"<br>La combinaison la plus proche disponible est affichée.")+"<br>"+esc(result.explanation||explainTicket(result))+"</div>"+
- '<button type="button" onclick="copyAiTicket('+copyIndex+')" style="width:100%;margin-top:10px">📋 Copier le ticket</button></div>';
+ '<button type="button" onclick="copyAiTicket('+copyIndex+')" style="width:100%;margin-top:10px">📋 Copier le ticket</button>'+
+ (result.target>=25?saferResult
+  ?'<div class="card"><h3>🛡️ Alternative plus sûre</h3>'+
+   saferResult.picks.map((selection,index)=>'<div class="pick" style="margin:8px 0"><b>'+(index+1)+". "+esc(selection.match.home.name)+" vs "+esc(selection.match.away.name)+"</b><br>"+
+    esc(selection.type)+" : "+esc(selection.label)+"<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+"</div>").join("")+
+   '<div class="meta"><b>Cote totale : '+saferResult.totalOdds.toFixed(2)+"</b><br>Probabilité totale : "+precisePct(saferResult.totalProb)+
+    '<br>Niveau de risque : <b>'+riskLevel(saferResult.totalProb)+"</b></div>"+
+   '<button type="button" onclick="copyAiTicket('+saferCopyIndex+')" style="width:100%;margin-top:10px">📋 Copier l’alternative</button></div>'
+  :'<div class="small">Je n’ai pas trouvé d’alternative moins risquée avec les matchs disponibles.</div>':"")+"</div>";
 }
 function generateTicket(){
  const target=Math.max(1.1,Number($("target").value)||10);
@@ -472,7 +487,10 @@ function requestedSport(text){
 }
 function ticketCandidates(sport){
  return allMatches.filter(match=>!match.completed&&(!sport||match.sport===sport))
-  .flatMap(match=>match.analysis.markets.map(market=>({...market,match,odds:Number(odd(market.p))})));
+  .flatMap(match=>match.analysis.markets
+   .filter(market=>market.p>=AI_MIN_PICK_PROBABILITY&&market.p<=AI_MAX_PICK_PROBABILITY)
+   .map(market=>({...market,match,odds:Math.min(AI_MAX_PICK_ODDS,Number((.96/market.p).toFixed(2)))}))
+   .filter(market=>market.odds<=AI_MAX_PICK_ODDS));
 }
 function rememberTicket(result){
  const keys=result.picks.map(selectionKey);
@@ -482,7 +500,15 @@ function rememberTicket(result){
 function chatTicket(result){
  result.explanation=explainTicket(result);
  const copyIndex=aiTicketCopies.push(ticketPlainText(result))-1;
- appendAiMessage("assistant",ticketHtml(result,copyIndex));
+ let saferResult=null,saferCopyIndex=null;
+ if(result.target>=25){
+  const safer=findSaferTicket(ticketCandidates(aiConversation.sport),result.target/3,result.totalOdds,result.totalProb);
+  if(safer){
+   saferResult=safer.result;
+   saferCopyIndex=aiTicketCopies.push(ticketPlainText(saferResult))-1;
+  }
+ }
+ appendAiMessage("assistant",ticketHtml(result,copyIndex,saferResult,saferCopyIndex));
  rememberTicket(result);
 }
 function askForCote(){
@@ -497,20 +523,24 @@ function saferTicket(){
  if(!pool.length){appendAiMessage("assistant","Je ne vois pas encore de matchs disponibles pour ce sport.");return}
  const previousProbability=previous?.totalProb??0;
  const previousOdds=previous?.totalOdds??target;
- let result=null,saferTarget=Math.min(target*.75,previousOdds*.75);
- for(let attempt=0;attempt<6;attempt++){
-  saferTarget=Math.max(1.1,saferTarget);
-  const candidate=optimizeTicket(pool,saferTarget,12);
-  if(candidate&&candidate.totalOdds<previousOdds&&candidate.totalProb>previousProbability){result=candidate;break}
-  if(saferTarget===1.1)break;
-  saferTarget=Math.max(1.1,saferTarget*.65);
- }
- if(!result){
+ const safer=findSaferTicket(pool,Math.min(target*.75,previousOdds*.75),previousOdds,previousProbability);
+ if(!safer){
   appendAiMessage("assistant","Je n’ai pas trouvé de combinaison à la fois moins cotée et plus probable avec les matchs chargés ; je préfère ne pas te promettre un ticket plus sûr.");
   return;
  }
- aiConversation.target=saferTarget;
- chatTicket(result);
+ aiConversation.target=safer.target;
+ chatTicket(safer.result);
+}
+function findSaferTicket(pool,target,previousOdds,previousProbability){
+ let saferTarget=target;
+ for(let attempt=0;attempt<8;attempt++){
+  saferTarget=Math.max(1.1,saferTarget);
+  const candidate=optimizeTicket(pool,saferTarget,12);
+  if(candidate&&candidate.totalOdds<previousOdds&&candidate.totalProb>previousProbability)return{result:candidate,target:saferTarget};
+  if(saferTarget===1.1)break;
+  saferTarget=Math.max(1.1,saferTarget*.65);
+ }
+ return null;
 }
 function alternateTicket(changeSelection=false){
  const previous=aiConversation.lastTicket;
