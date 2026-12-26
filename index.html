@@ -27,6 +27,7 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-ind
 .chat-message.user{align-self:flex-end;background:#075c32}
 .chat-message.assistant{align-self:flex-start}
 .chat-form{display:flex;gap:8px;align-items:center}.chat-form input{flex:1;min-width:0;margin:0}.chat-form button{white-space:nowrap}
+.confidence{display:inline-block;background:#174c31;color:#b9f6ca;border-radius:10px;padding:2px 7px;font-size:12px;font-weight:bold}
 @media(max-width:420px){nav button{font-size:10px;padding:12px 1px}}
 </style>
 </head>
@@ -48,7 +49,7 @@ nav{position:fixed;bottom:0;left:0;right:0;background:#0b2015;display:flex;z-ind
 <div id="ticketResult"></div></div>
 </section>
 <section id="favView" style="display:none"><h2>⭐ Favoris</h2><div id="favorites"></div></section>
-<section id="historyView" style="display:none"><h2>📋 Historique</h2><div id="history"></div></section>
+<section id="historyView" style="display:none"><h2>📋 Historique des pronostics</h2><div id="statistics"></div><div id="history"></div></section>
 <section id="aiView" style="display:none"><div class="card"><h2>🤖 Assistant TALBOSS</h2>
 <p class="small">Demande un ticket cote 25, 50 ou 100, avec un sport, ou les 10 scores exacts les plus probables.</p>
 <div id="aiMessages" class="chat-log" aria-live="polite"><div class="chat-message assistant">Bonjour ! Demande-moi un ticket par cote et sport, ou les meilleurs scores exacts des prochains matchs de foot.</div></div>
@@ -69,6 +70,8 @@ const LEAGUES=[
 {id:"nba",name:"NBA",sport:"basketball",icon:"🏀"},
 {id:"nhl",name:"Hockey NHL",sport:"hockey",icon:"🏒"}];
 let allMatches=[],activeLeague="all",favorites=JSON.parse(localStorage.getItem("talbossFavs")||"[]"),aiTicketCopies=[];
+const PREDICTIONS_KEY="talbossPredictions";
+let predictions=JSON.parse(localStorage.getItem(PREDICTIONS_KEY)||"[]");
 let loadedMatchDay=null,matchLoadInProgress=false,matchRefreshTimer=null;
 let aiConversation={target:null,sport:null,lastTicket:null,previousTickets:[]};
 const AI_MIN_PICK_PROBABILITY=.55,AI_MAX_PICK_PROBABILITY=.92,AI_MAX_PICK_ODDS=3;
@@ -76,6 +79,8 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pct=p=>Math.round(p*100)+"%";
 const odd=p=>Math.max(1.01,Math.min(80,.92/Math.max(p,.012))).toFixed(2);
+const confidence=p=>p>=.75?"Élevé":"Moyen";
+const confidenceHtml=p=>'<span class="confidence">Confiance '+confidence(p)+'</span>';
   function fmtDate(d){return new Date(d).toLocaleString("fr-FR",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}
 function poisson(k,l){let f=1;for(let i=2;i<=k;i++)f*=i;return Math.exp(-l)*Math.pow(l,k)/f}
 function probableExactScore(homeGoals,awayGoals){
@@ -116,9 +121,9 @@ function analyze(m){
  if(m.sport==="soccer")add("Vainqueur","Match nul",pd);
  add("Vainqueur","Victoire "+m.away.name,pa);
  if(m.sport!=="basketball"){
-  add("Vainqueur","1X : "+m.home.name+" ou nul",ph+pd);
-  add("Vainqueur","X2 : "+m.away.name+" ou nul",pa+pd);
-  add("Vainqueur","12 : pas de nul",ph+pa);
+  add("Double chance","1X : "+m.home.name+" ou nul",ph+pd);
+  add("Double chance","X2 : "+m.away.name+" ou nul",pa+pd);
+  add("Double chance","12 : pas de nul",ph+pa);
  }
  const lines=m.sport==="soccer"?[.5,1.5,2.5,3.5]:m.sport==="hockey"?[4.5,5.5,6.5,7.5]:[205.5,215.5,225.5,235.5];
  lines.forEach(line=>{
@@ -205,12 +210,22 @@ async function loadAll(){
  loadedMatchDay=range.dates[0];
  renderTabs();renderMarketChecks();
  try{
-  const results=await Promise.allSettled(LEAGUES.map(league=>fetchLeague(league,range.dates)));
+  const results=await Promise.allSettled(LEAGUES.map(league=>{
+   const unresolvedDates=predictions.filter(p=>p.status==="pending"&&p.leagueId===league.id&&p.eventDate)
+    .map(p=>p.eventDate.slice(0,10).replace(/-/g,""));
+   return fetchLeague(league,[...new Set(range.dates.concat(unresolvedDates))]);
+  }));
   allMatches=results.filter(r=>r.status==="fulfilled").flatMap(r=>r.value)
    .filter(match=>{
     const date=new Date(match.date).getTime();
-    return Number.isFinite(date)&&date>=range.start.getTime()&&date<range.end.getTime();
+    return Number.isFinite(date)&&((date>=range.start.getTime()&&date<range.end.getTime())||
+     predictions.some(p=>p.status==="pending"&&p.matchId===match.id));
    }).sort((a,b)=>new Date(a.date)-new Date(b.date));
+  allMatches.forEach(match=>{
+   if(!match.completed&&new Date(match.date).getTime()>Date.now())
+    suggestedMarkets(match).forEach(market=>recordPrediction(match,market));
+  });
+  reconcilePredictions(allMatches);
   const lastDay=new Date(range.end);lastDay.setDate(lastDay.getDate()-1);
   $("status").textContent=allMatches.length+" matchs chargés du "+range.start.toLocaleDateString("fr-FR")+" au "+lastDay.toLocaleDateString("fr-FR");
   renderMatches();renderFavorites();renderHistory();
@@ -223,6 +238,9 @@ async function loadAll(){
 document.addEventListener("visibilitychange",()=>{
  if(document.visibilityState==="visible"&&datesParam(0)!==loadedMatchDay)loadAll();
 });
+setInterval(()=>{
+ if(document.visibilityState==="visible")loadAll();
+},15*60*1000);
 function showView(v){
  $("homeView").style.display=v==="home"?"block":"none";
  $("ticketView").style.display=v==="ticket"?"block":"none";
@@ -238,7 +256,75 @@ function renderTabs(){
 }
 function setLeague(id){activeLeague=id;renderTabs();renderMatches()}
 function bestPick(m){
- return m.analysis.markets.filter(x=>x.type!=="Score exact").sort((a,b)=>b.p-a.p)[0];
+ return suggestedMarkets(m);
+}
+function predictionThreshold(market){
+ if(market.type==="Vainqueur")return .60;
+ if(market.type==="Les deux marquent")return .65;
+ return .5;
+}
+function canSuggest(market){
+ return market.p>=predictionThreshold(market)&&
+  ["Vainqueur","Les deux marquent","Plus/Moins","Double chance"].includes(market.type);
+}
+function suggestedMarkets(match){
+ const bestByType=new Map();
+ match.analysis.markets.filter(canSuggest).forEach(market=>{
+  if(!bestByType.has(market.type)||market.p>bestByType.get(market.type).p)bestByType.set(market.type,market);
+ });
+ return [...bestByType.values()];
+}
+function savePredictions(){
+ localStorage.setItem(PREDICTIONS_KEY,JSON.stringify(predictions));
+}
+function recordPrediction(match,market){
+ if(!["Vainqueur","Les deux marquent","Plus/Moins","Double chance"].includes(market.type))return;
+ const exists=predictions.some(p=>p.matchId===match.id&&p.type===market.type&&p.label===market.label);
+ if(exists)return;
+ predictions.push({
+  matchId:match.id,leagueId:match.leagueId,league:match.league,sport:match.sport,
+  home:match.home.name,away:match.away.name,eventDate:match.date,
+  type:market.type,label:market.label,probability:market.p,createdAt:new Date().toISOString(),status:"pending"
+ });
+ savePredictions();
+}
+function predictionWon(prediction,homeScore,awayScore){
+ const home=Number(homeScore),away=Number(awayScore),total=home+away;
+ if(!Number.isFinite(home)||!Number.isFinite(away))return null;
+ if(prediction.type==="Vainqueur"){
+  if(home===away)return prediction.label==="Match nul";
+  return prediction.label==="Victoire "+(home>away?prediction.home:prediction.away);
+ }
+ if(prediction.type==="Double chance"){
+  if(prediction.label.startsWith("1X :"))return home>=away;
+  if(prediction.label.startsWith("X2 :"))return away>=home;
+  if(prediction.label.startsWith("12 :"))return home!==away;
+ }
+ if(prediction.type==="Les deux marquent"){
+  const both=home>0&&away>0;
+  return prediction.label.endsWith(": Oui")?both:!both;
+ }
+ if(prediction.type==="Plus/Moins"){
+  const line=Number(prediction.label.match(/(?:Plus|Moins) de ([\d.]+)/)?.[1]);
+  if(!Number.isFinite(line))return null;
+  return prediction.label.startsWith("Plus de ")?total>line:total<line;
+ }
+ return null;
+}
+function reconcilePredictions(matches){
+ const byId=new Map(matches.map(match=>[match.id,match]));
+ let changed=false;
+ predictions.forEach(prediction=>{
+  const match=byId.get(prediction.matchId);
+  if(prediction.status!=="pending"||!match?.completed)return;
+  const result=predictionWon(prediction,match.homeScore,match.awayScore);
+  if(result===null)return;
+  prediction.status=result?"won":"lost";
+  prediction.homeScore=Number(match.homeScore);
+  prediction.awayScore=Number(match.awayScore);
+  changed=true;
+ });
+ if(changed)savePredictions();
 }
 function matchCard(m){
  const a=m.analysis,b=bestPick(m),fav=favorites.includes(m.id);
@@ -252,7 +338,7 @@ function matchCard(m){
  '<div class="bar"><i class="h" style="width:'+(a.ph*100)+'%"></i><i class="d" style="width:'+(a.pd*100)+'%"></i><i class="a" style="width:'+(a.pa*100)+'%"></i></div>'+
  '<div class="meta">1 : '+pct(a.ph)+(m.sport==="soccer"?" • N : "+pct(a.pd):"")+" • 2 : "+pct(a.pa)+
  "<br>Score probable : "+scoreLabel+"</div>"+
- (b?'<div class="pick" style="margin:10px 0">⭐ <b>'+esc(b.label)+"</b><br>"+pct(b.p)+" • cote estimée "+odd(b.p)+"</div>":"")+
+ (b.length?b.map(pick=>'<div class="pick" style="margin:10px 0">⭐ <b>'+esc(pick.type)+"</b> : "+esc(pick.label)+"<br>"+pct(pick.p)+" • cote estimée "+odd(pick.p)+" • "+confidenceHtml(pick.p)+"</div>").join(""):'<div class="small">Aucun pronostic ne dépasse les seuils de proposition.</div>')+
  '<div class="grid"><button onclick="openMatch(\''+m.id+'\')">Voir le détail</button>'+
  '<button class="alt" onclick="toggleFav(\''+m.id+'\')">'+(fav?"⭐ Favori":"☆ Favori")+"</button></div></div>";
 }
@@ -273,8 +359,13 @@ function renderFavorites(){
 }
 function scoreOf(x){return Number(x&&typeof x.score==="object"?(x.score.value??x.score.displayValue):x?.score)}
 function renderHistory(){
- const list=allMatches.filter(m=>m.completed).sort((a,b)=>new Date(b.date)-new Date(a.date));
- $("history").innerHTML=list.length?list.map(m=>'<div class="card"><div class="league">'+m.icon+" "+esc(m.league)+" • "+fmtDate(m.date)+'</div><div class="teams">'+esc(m.home.name)+" "+esc(m.homeScore??"—")+" – "+esc(m.awayScore??"—")+" "+esc(m.away.name)+"</div></div>").join(""):'<div class="card">Aucun match terminé dans la période chargée.</div>';
+ const settled=predictions.filter(p=>p.status==="won"||p.status==="lost");
+ const groups=["Vainqueur","Les deux marquent","Plus/Moins","Double chance"];
+ const rate=list=>list.length?Math.round(list.filter(p=>p.status==="won").length/list.length*100)+"% ("+list.filter(p=>p.status==="won").length+"/"+list.length+")":"—";
+ $("statistics").innerHTML='<div class="card"><h3>📊 Statistiques de réussite</h3><div class="meta">Global : <b>'+rate(settled)+'</b><br>'+
+  groups.map(type=>esc(type)+" : <b>"+rate(settled.filter(p=>p.type===type))+"</b>").join("<br>")+"</div></div>";
+ const list=predictions.slice().sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+ $("history").innerHTML=list.length?list.map(p=>'<div class="card"><div class="league">'+esc(p.league)+" • "+fmtDate(p.eventDate)+'</div><div class="teams">'+esc(p.home)+" vs "+esc(p.away)+'</div><div class="meta">'+esc(p.type)+" : "+esc(p.label)+"<br>Probabilité : "+precisePct(p.probability)+" • "+confidenceHtml(p.probability)+"<br>Pronostic créé le "+fmtDate(p.createdAt)+"<br>Résultat : <b>"+(p.status==="won"?"Gagné ✅":p.status==="lost"?"Perdu ❌":"En attente")+"</b>"+(p.homeScore!==undefined?" • Score "+p.homeScore+"-"+p.awayScore:"")+"</div></div>").join(""):'<div class="card">Aucun pronostic enregistré pour le moment.</div>';
 }
 function formHtml(events,teamId){
  const games=(events||[]).map(ev=>{
@@ -341,7 +432,7 @@ function scorersHtml(j,m){
    const prob=Math.max(.06,base-i*.07);
    const label=(m.sport==="basketball"?"Marque 15+ points : ":"Buteur à tout moment : ")+p.name+" ("+team.name+")";
    m.scorerMarkets.push({type:"Buteur",label,p:prob,matchId:m.id});
-   return esc(p.name)+(p.pos?" ("+esc(p.pos)+")":"")+(p.goals==null?"":" • buts : "+p.goals)+" : "+pct(prob)+" • cote "+odd(prob);
+   return esc(p.name)+(p.pos?" ("+esc(p.pos)+")":"")+(p.goals==null?"":" • buts : "+p.goals)+" : "+pct(prob)+" • cote "+odd(prob)+" • "+confidenceHtml(prob);
   });
   return "<b>"+esc(team.name)+"</b><br>"+(lines.length?lines.join("<br>"):"Joueurs indisponibles.");
  });
@@ -349,7 +440,9 @@ function scorersHtml(j,m){
  }function openMatch(id){
  const m=allMatches.find(x=>x.id===id);if(!m)return;
  const a=m.analysis;
- const byType={};a.markets.forEach(x=>{(byType[x.type]=byType[x.type]||[]).push(x)});
+ const byType={};a.markets.filter(x=>
+  (x.type!=="Vainqueur"&&x.type!=="Les deux marquent")||canSuggest(x)
+ ).forEach(x=>{(byType[x.type]=byType[x.type]||[]).push(x)});
  const firstTotal=1-Math.exp(-(a.xh+a.xa));
  const firstHome=m.sport==="basketball"?0:firstTotal*a.xh/(a.xh+a.xa);
  const firstAway=m.sport==="basketball"?0:firstTotal*a.xa/(a.xh+a.xa);
@@ -357,13 +450,13 @@ function scorersHtml(j,m){
   {type:"Premier buteur",label:"Premier à marquer : "+m.home.name,p:firstHome,matchId:m.id},
   {type:"Premier buteur",label:"Premier à marquer : "+m.away.name,p:firstAway,matchId:m.id}];
  const markets=Object.keys(byType).map(type=>"<h3>"+esc(type)+'</h3><div class="grid">'+
-  byType[type].sort((x,y)=>y.p-x.p).slice(0,8).map(x=>'<div class="pick">'+esc(x.label)+"<br><b>"+pct(x.p)+"</b> • cote "+odd(x.p)+"</div>").join("")+"</div>").join("");
+  byType[type].sort((x,y)=>y.p-x.p).slice(0,8).map(x=>'<div class="pick">'+esc(x.label)+"<br><b>"+pct(x.p)+"</b> • cote "+odd(x.p)+" • "+confidenceHtml(x.p)+"</div>").join("")+"</div>").join("");
  $("modalContent").innerHTML='<button class="alt" onclick="closeModal()">✕ Fermer</button>'+
  '<h2>'+esc(m.home.name)+" vs "+esc(m.away.name)+"</h2>"+
  '<div class="meta">'+m.icon+" "+esc(m.league)+" • "+fmtDate(m.date)+"<br>"+esc(m.venue||"")+"</div>"+
  "<h3>Probabilités</h3><div class='meta'>"+esc(m.home.name)+" : "+pct(a.ph)+(m.sport==="soccer"?"<br>Nul : "+pct(a.pd):"")+"<br>"+esc(m.away.name)+" : "+pct(a.pa)+
- "<br>Score probable : "+Math.round(a.xh)+"-"+Math.round(a.xa)+"</div>"+markets+
- (m.firstMarkets.length?"<h3>Premier à marquer</h3><div class='small'>"+m.firstMarkets.map(x=>esc(x.label)+" : "+pct(x.p)+" • cote "+odd(x.p)).join("<br>")+"</div>":"")+
+ "<br>Score probable : "+Math.round(a.xh)+"-"+Math.round(a.xa)+"</div>"+(markets||'<div class="small">Aucun pronostic de vainqueur ou BTTS ne dépasse les seuils requis.</div>')+
+ (m.firstMarkets.length?"<h3>Premier à marquer</h3><div class='small'>"+m.firstMarkets.map(x=>esc(x.label)+" : "+pct(x.p)+" • cote "+odd(x.p)+" • "+confidenceHtml(x.p)).join("<br>")+"</div>":"")+
  '<h3>Forme : '+esc(m.home.name)+'</h3><div id="formHome" class="small">Chargement...</div>'+
  '<h3>Forme : '+esc(m.away.name)+'</h3><div id="formAway" class="small">Chargement...</div>'+
  '<h3>Face-à-face</h3><div id="h2h" class="small">Chargement...</div>'+
@@ -388,7 +481,7 @@ function scorersHtml(j,m){
 }
 function closeModal(){$("modal").style.display="none"}
   function renderMarketChecks(){
- const types=["Vainqueur","Score exact","Plus/Moins","Les deux marquent","Buteur","Premier buteur","Handicap"];
+ const types=["Vainqueur","Double chance","Score exact","Plus/Moins","Les deux marquent","Buteur","Premier buteur","Handicap"];
  $("marketChecks").innerHTML=types.map(t=>'<label class="check"><input type="checkbox" class="marketType" value="'+t+'" checked> '+t+"</label>").join("")+
  '<div class="small">Astuce : ouvre un match une fois pour charger ses buteurs dans le générateur.</div>';
 }
@@ -404,7 +497,8 @@ function ticketPool(){
    pool.push({type:"Premier buteur",label:"Premier à marquer : "+m.away.name,p:total*a.xa/(a.xh+a.xa),matchId:m.id});
   }
  });
- return pool.filter(x=>chosen.includes(x.type))
+ return pool.filter(x=>chosen.includes(x.type)&&
+  ((x.type!=="Vainqueur"&&x.type!=="Les deux marquent")||canSuggest(x)))
   .map(x=>({...x,odds:Number(odd(x.p)),match:allMatches.find(m=>m.id===x.matchId)}))
   .filter(x=>x.match&&Number.isFinite(x.p)&&x.p>=AI_MIN_PICK_PROBABILITY&&x.p<=AI_MAX_PICK_PROBABILITY&&x.odds<=AI_MAX_PICK_ODDS);
 }
@@ -502,21 +596,21 @@ function explainTicket(result){
 }
 function ticketPlainText(result){
  return result.picks.map((selection,index)=>(index+1)+". "+selection.match.home.name+" vs "+selection.match.away.name+
-  " — "+selection.label+" — cote "+selection.odds.toFixed(2)+" — "+precisePct(selection.p)).join("\n")+
+  " — "+selection.label+" — cote "+selection.odds.toFixed(2)+" — "+precisePct(selection.p)+" — Confiance "+confidence(selection.p)).join("\n")+
   "\nCote totale : "+result.totalOdds.toFixed(2)+"\nProbabilité totale : "+precisePct(result.totalProb)+"\n"+(result.explanation||explainTicket(result));
 }
 function ticketHtml(result,copyIndex,saferResult=null,saferCopyIndex=null){
  return '<div class="card"><h3>'+(result.reached?"✅ Cote cible approchée":"⚠️ Cote cible non atteignable avec les matchs disponibles")+"</h3>"+
  result.picks.map((selection,index)=>'<div class="pick" style="margin:8px 0"><b>'+(index+1)+". "+esc(selection.match.home.name)+" vs "+esc(selection.match.away.name)+"</b><br>"+
  esc(selection.match.league)+" • "+fmtDate(selection.match.date)+"<br>"+esc(selection.type)+" : "+esc(selection.label)+
- "<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+"</div>").join("")+
+ "<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+" • "+confidenceHtml(selection.p)+"</div>").join("")+
  '<div class="meta"><b>Cote totale : '+result.totalOdds.toFixed(2)+"</b><br>Probabilité totale : "+precisePct(result.totalProb)+"<br>Niveau de risque : <b>"+riskLevel(result.totalProb)+"</b>"+
  (result.reached?"":"<br>La combinaison la plus proche disponible est affichée.")+"<br>"+esc(result.explanation||explainTicket(result))+"</div>"+
  '<button type="button" onclick="copyAiTicket('+copyIndex+')" style="width:100%;margin-top:10px">📋 Copier le ticket</button>'+
  (result.target>=25?saferResult
   ?'<div class="card"><h3>🛡️ Alternative plus sûre</h3>'+
    saferResult.picks.map((selection,index)=>'<div class="pick" style="margin:8px 0"><b>'+(index+1)+". "+esc(selection.match.home.name)+" vs "+esc(selection.match.away.name)+"</b><br>"+
-    esc(selection.type)+" : "+esc(selection.label)+"<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+"</div>").join("")+
+    esc(selection.type)+" : "+esc(selection.label)+"<br>Cote "+selection.odds.toFixed(2)+" • Probabilité "+precisePct(selection.p)+" • "+confidenceHtml(selection.p)+"</div>").join("")+
    '<div class="meta"><b>Cote totale : '+saferResult.totalOdds.toFixed(2)+"</b><br>Probabilité totale : "+precisePct(saferResult.totalProb)+
     '<br>Niveau de risque : <b>'+riskLevel(saferResult.totalProb)+"</b></div>"+
    '<button type="button" onclick="copyAiTicket('+saferCopyIndex+')" style="width:100%;margin-top:10px">📋 Copier l’alternative</button></div>'
@@ -530,6 +624,8 @@ function generateTicket(){
  const result=optimizeTicket(pool,target,maxPicks);
  if(!result){$("ticketResult").innerHTML='<div class="card err">Impossible de composer un ticket avec ces marchés. Vérifie les matchs et marchés disponibles.</div>';return}
  result.explanation=explainTicket(result);
+ result.picks.forEach(selection=>recordPrediction(selection.match,selection));
+ renderHistory();
  const copyIndex=aiTicketCopies.push(ticketPlainText(result))-1;
  $("ticketResult").innerHTML=ticketHtml(result,copyIndex);
 }
@@ -551,6 +647,7 @@ function requestedSport(text){
 function ticketCandidates(sport){
  return allMatches.filter(match=>!match.completed&&(!sport||match.sport===sport))
   .flatMap(match=>match.analysis.markets
+   .filter(market=>(market.type!=="Vainqueur"&&market.type!=="Les deux marquent")||canSuggest(market))
    .filter(market=>market.p>=AI_MIN_PICK_PROBABILITY&&market.p<=AI_MAX_PICK_PROBABILITY)
    .map(market=>({...market,match,odds:Math.min(AI_MAX_PICK_ODDS,Number((.96/market.p).toFixed(2)))}))
    .filter(market=>market.odds<=AI_MAX_PICK_ODDS));
@@ -561,6 +658,7 @@ function rememberTicket(result){
  aiConversation.previousTickets.push(keys);
 }
 function chatTicket(result){
+ result.picks.forEach(selection=>recordPrediction(selection.match,selection));
  result.explanation=explainTicket(result);
  const copyIndex=aiTicketCopies.push(ticketPlainText(result))-1;
  let saferResult=null,saferCopyIndex=null;
@@ -568,9 +666,11 @@ function chatTicket(result){
   const safer=findSaferTicket(ticketCandidates(aiConversation.sport),result.target/3,result.totalOdds,result.totalProb);
   if(safer){
    saferResult=safer.result;
+   saferResult.picks.forEach(selection=>recordPrediction(selection.match,selection));
    saferCopyIndex=aiTicketCopies.push(ticketPlainText(saferResult))-1;
   }
  }
+ renderHistory();
  appendAiMessage("assistant",ticketHtml(result,copyIndex,saferResult,saferCopyIndex));
  rememberTicket(result);
 }
@@ -666,7 +766,7 @@ function handleAiMessage(input){
   if(!scores.length){appendAiMessage("assistant","Je n’ai pas de prochains matchs de football avec des scores exacts disponibles parmi les matchs chargés.");return}
   const html="<b>10 scores exacts de football les plus probables</b><br>"+scores.map((selection,index)=>
    (index+1)+". "+esc(selection.match.home.name)+" – "+esc(selection.match.away.name)+" : <b>"+esc(selection.label.replace(/^Score exact\s*/,""))+
-   "</b> • "+precisePct(selection.p)+" • cote estimée "+selection.odds.toFixed(2)).join("<br>");
+   "</b> • "+precisePct(selection.p)+" • "+confidenceHtml(selection.p)+" • cote estimée "+selection.odds.toFixed(2)).join("<br>");
   appendAiMessage("assistant",html+"<br><small>Cotes et probabilités estimées.</small>");return;
  }
  const targetMatch=normalized.match(/\bcote\s*(?:visee\s*)?(?:[:=]\s*)?(\d+(?:[.,]\d+)?)/)||normalized.match(/^\s*(\d+(?:[.,]\d+)?)\s*$/);
